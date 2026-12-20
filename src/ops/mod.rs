@@ -9,6 +9,7 @@ pub mod labels;
 pub mod pipeline;
 pub mod resample;
 pub mod sculpt;
+pub mod seam;
 pub mod sharpen;
 pub mod smooth;
 pub mod straighten;

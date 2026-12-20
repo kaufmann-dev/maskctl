@@ -365,3 +365,62 @@ pub fn sample_trilinear(field: &[f32], dims: [usize; 3], x: f32, y: f32, z: f32)
     let c1 = c01 + fy * (c11 - c01);
     c0 + fz * (c1 - c0)
 }
+
+/// 1D Gaussian blur along an arbitrary unit voxel-space direction `dir_vox` via trilinear sampling.
+/// Used for tilted CT slice stair-step removal (`destep --normal`) and oblique `blend-seam`.
+pub fn directional_blur_1d(
+    field: &[f32],
+    dims: [usize; 3],
+    dir_vox: [f32; 3],
+    sigma_vox: f32,
+) -> Vec<f32> {
+    if sigma_vox <= 1e-4 {
+        return field.to_vec();
+    }
+    let len = (dir_vox[0] * dir_vox[0] + dir_vox[1] * dir_vox[1] + dir_vox[2] * dir_vox[2]).sqrt();
+    if len <= 1e-6 {
+        return field.to_vec();
+    }
+    let d = [dir_vox[0] / len, dir_vox[1] / len, dir_vox[2] / len];
+    // Fast exact path when axis-aligned.
+    if d[0].abs() > 0.999 {
+        return gaussian_blur_3d(field, dims, [sigma_vox, 0.0, 0.0]);
+    }
+    if d[1].abs() > 0.999 {
+        return gaussian_blur_3d(field, dims, [0.0, sigma_vox, 0.0]);
+    }
+    if d[2].abs() > 0.999 {
+        return gaussian_blur_3d(field, dims, [0.0, 0.0, sigma_vox]);
+    }
+
+    let kernel = gaussian_kernel_1d(sigma_vox);
+    let radius = (kernel.len() / 2) as isize;
+    let [nx, ny, nz] = dims;
+    let plane = nx * ny;
+    let mut out = vec![0.0f32; plane * nz];
+    out.par_chunks_mut(plane)
+        .enumerate()
+        .for_each(|(z, slice_out)| {
+            let fz = z as f32;
+            for y in 0..ny {
+                let fy = y as f32;
+                let row = y * nx;
+                for x in 0..nx {
+                    let fx = x as f32;
+                    let mut acc = 0.0f32;
+                    for (ki, &w) in kernel.iter().enumerate() {
+                        let s = (ki as isize - radius) as f32;
+                        acc += w * sample_trilinear(
+                            field,
+                            dims,
+                            fx + s * d[0],
+                            fy + s * d[1],
+                            fz + s * d[2],
+                        );
+                    }
+                    slice_out[row + x] = acc;
+                }
+            }
+        });
+    out
+}

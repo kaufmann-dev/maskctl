@@ -290,6 +290,7 @@ fn clean_morph_pipeline_resample_and_exec_python() {
         &fg,
         &active,
         [24, 24, 24],
+        [0.5, 0.5, 0.5],
         &CleanParams {
             drop_islands: true,
             min_voxels: Some(5),
@@ -675,5 +676,109 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
         roi_check.get_local(19, 24, 24),
         0,
         "old deviated septum at x=19 must be cleared"
+    );
+}
+
+#[test]
+fn blend_seam_and_heal_thin_holes_preserve_adjacent_walls() {
+    use maskctl::ops::seam::{BlendSeamParams, SeamPlane, blend_seam_sdf};
+
+    // 1. Heal a 5-voxel through-hole in a 2-voxel sagittal septum without bridging to a
+    //    parallel turbinate only 4 voxels away!
+    let dims = [32, 32, 32];
+    let sp = [0.4f32, 0.4, 0.4];
+    let mut fg = vec![false; 32 * 32 * 32];
+    for z in 4..28 {
+        for y in 4..28 {
+            let in_hole = (13..18).contains(&y) && (13..18).contains(&z);
+            if !in_hole {
+                fg[16 + 32 * (y + 32 * z)] = true;
+                fg[17 + 32 * (y + 32 * z)] = true;
+            }
+            // Parallel turbinate at x=11..12 (4 voxels = 1.6 mm across open air)
+            fg[11 + 32 * (y + 32 * z)] = true;
+            fg[12 + 32 * (y + 32 * z)] = true;
+        }
+    }
+    let active = vec![true; fg.len()];
+    let (healed, metrics) = clean_mask(
+        &fg,
+        &active,
+        dims,
+        sp,
+        &CleanParams {
+            heal_holes: true,
+            max_hole_mm: 3.6,
+            hole_axis: Some(0),
+            ..Default::default()
+        },
+    );
+    assert!(
+        metrics.hole_voxels_healed >= 25,
+        "expected hole voxels healed, got {}",
+        metrics.hole_voxels_healed
+    );
+    assert!(
+        healed[16 + 32 * (15 + 32 * 15)],
+        "center of septum perforation must be healed"
+    );
+    assert!(
+        !healed[14 + 32 * (15 + 32 * 15)],
+        "airway between septum and turbinate must stay open"
+    );
+
+    // 2. Blend a 2-voxel scan-fusion step across z=16 without disturbing z=4 or z=28!
+    let mut step_fg = vec![false; 32 * 32 * 32];
+    for z in 2..30 {
+        let r = if z < 16 { 10.0f32 } else { 12.0f32 };
+        for y in 2..30 {
+            for x in 2..30 {
+                let d = ((x as f32 - 16.0).powi(2) + (y as f32 - 16.0).powi(2)).sqrt();
+                if d <= r {
+                    step_fg[x + 32 * (y + 32 * z)] = true;
+                }
+            }
+        }
+    }
+    let phi = sdf_3d(&step_fg, dims, sp);
+    let blended = blend_seam_sdf(
+        &phi,
+        &step_fg,
+        &active,
+        [0, 0, 0],
+        dims,
+        sp,
+        &BlendSeamParams {
+            planes: vec![SeamPlane {
+                origin_voxel: [16.0, 16.0, 16.0],
+                normal_voxel: [0.0, 0.0, 1.0],
+            }],
+            band_mm: 2.8,
+            sigma_normal_mm: 2.0,
+            sigma_tangent_mm: 0.6,
+            iterations: 2,
+            max_shift_mm: 1.2,
+            min_thickness_mm: 0.0,
+            feather_vox: 0.0,
+        },
+    );
+    let out_fg: Vec<bool> = blended.iter().map(|&v| v <= 0.0).collect();
+    for y in 0..32 {
+        for x in 0..32 {
+            assert_eq!(
+                out_fg[x + 32 * (y + 32 * 4)],
+                step_fg[x + 32 * (y + 32 * 4)]
+            );
+            assert_eq!(
+                out_fg[x + 32 * (y + 32 * 28)],
+                step_fg[x + 32 * (y + 32 * 28)]
+            );
+        }
+    }
+    let r_at = |z: usize| -> usize { (16..30).filter(|&x| out_fg[x + 32 * (16 + 32 * z)]).count() };
+    let jump_after = r_at(16).abs_diff(r_at(15));
+    assert!(
+        jump_after <= 1,
+        "seam step at z=15->16 should be smoothed to <=1 voxel, got {jump_after}"
     );
 }

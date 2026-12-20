@@ -35,6 +35,7 @@ use crate::ops::labels::{
 use crate::ops::pipeline::{PipelineStep, run_pipeline};
 use crate::ops::resample::resample_volume;
 use crate::ops::sculpt::{SculptPrim, apply_sculpt_batch, batch_bbox};
+use crate::ops::seam::{BlendSeamParams, SeamPlane, blend_seam_sdf};
 use crate::ops::sharpen::{SharpenParams, sharpen_sdf};
 use crate::ops::smooth::{SmoothParams, smooth_sdf};
 use crate::ops::straighten::{
@@ -1572,7 +1573,12 @@ pub fn destep(
     let started = Instant::now();
     let head = ws.resolve_rev(branch, None)?;
     let man = ws.manifest(head)?;
-    params.axis = man.geometry.resolve_axis(axis_str)?;
+    if axis_str.eq_ignore_ascii_case("auto") {
+        params.isotropic = true;
+        params.axis = 2;
+    } else {
+        params.axis = man.geometry.resolve_axis(axis_str)?;
+    }
     let explicit_label = label_spec.map(|s| ws.resolve_label(s)).transpose()?;
     let pad = (params.sigma_axis * 3.5).ceil().max(10.0) as u32;
     let scope = resolve_edit_scope(
@@ -2494,6 +2500,17 @@ pub fn clean(
         params.min_voxels = Some(vox);
     }
     let explicit_label = label_spec.map(|s| ws.resolve_label(s)).transpose()?;
+    let sp = [
+        man.geometry.spacing[0] as f32,
+        man.geometry.spacing[1] as f32,
+        man.geometry.spacing[2] as f32,
+    ];
+    let min_sp = sp[0].min(sp[1]).min(sp[2]).max(1e-4);
+    let pad = if params.heal_holes {
+        ((params.max_hole_mm / min_sp).ceil() as u32 + 2).max(4)
+    } else {
+        2
+    };
     let scope = resolve_edit_scope(
         ws,
         branch,
@@ -2501,7 +2518,7 @@ pub fn clean(
         selection_name,
         explicit_box,
         explicit_label,
-        2,
+        pad,
     )?;
     let sz = scope.roi.size();
     let fg_orig: Vec<bool> = scope
@@ -2510,7 +2527,7 @@ pub fn clean(
         .iter()
         .map(|&v| v == scope.target_label)
         .collect();
-    let write_active = if params.fill_cavities {
+    let write_active = if params.fill_cavities || params.heal_holes {
         scope.writable_air_in_box()
     } else if params.fix_pinches {
         scope.writable_mask(2.0)
@@ -2520,7 +2537,7 @@ pub fn clean(
     if opts.render_only_labels.is_none() && ws.config()?.labels.len() > 1 {
         opts.render_only_labels = Some(vec![scope.target_label]);
     }
-    let (new_fg, metrics) = clean_mask(&fg_orig, &write_active, sz, &params);
+    let (new_fg, metrics) = clean_mask(&fg_orig, &write_active, sz, sp, &params);
     let new_roi = merge_binary_edit(
         &scope.roi,
         &new_fg,
@@ -2813,6 +2830,192 @@ pub fn exec_script(
         with_sdf,
         cmd_args,
         opts,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn blend_seam(
+    ws: &Workspace,
+    branch: &str,
+    selection_name: Option<&str>,
+    explicit_box: Option<VoxelBox>,
+    label_spec: Option<&str>,
+    axis_planes: &[(String, f64)],
+    explicit_planes: &[([f64; 3], [f64; 3])],
+    mut params: BlendSeamParams,
+    sweep: Option<&str>,
+    mut opts: EditOptions,
+) -> Result<Value> {
+    let started = Instant::now();
+    let head = ws.resolve_rev(branch, None)?;
+    let man = ws.manifest(head)?;
+    let explicit_label = label_spec.map(|s| ws.resolve_label(s)).transpose()?;
+    let sp = [
+        man.geometry.spacing[0] as f32,
+        man.geometry.spacing[1] as f32,
+        man.geometry.spacing[2] as f32,
+    ];
+    let min_sp = sp[0].min(sp[1]).min(sp[2]).max(1e-4);
+    let pad = ((params.band_mm + params.sigma_normal_mm * 3.0) / min_sp)
+        .ceil()
+        .max(10.0) as u32;
+    let scope = resolve_edit_scope(
+        ws,
+        branch,
+        &man,
+        selection_name,
+        explicit_box,
+        explicit_label,
+        pad,
+    )?;
+
+    let mut planes = Vec::new();
+    for (ax_s, pos) in axis_planes {
+        let ax = man.geometry.resolve_axis(ax_s)?;
+        let mut o = scope.selection_box.center();
+        o[ax] = *pos;
+        let mut n = [0.0; 3];
+        n[ax] = 1.0;
+        planes.push(SeamPlane {
+            origin_voxel: o,
+            normal_voxel: n,
+        });
+    }
+    for &(o, n) in explicit_planes {
+        planes.push(SeamPlane {
+            origin_voxel: o,
+            normal_voxel: n,
+        });
+    }
+    if planes.is_empty() {
+        return Err(MaskctlError::usage(
+            "blend-seam requires at least one --axis-plane AXIS COORD or --plane OX OY OZ NX NY NZ",
+        ));
+    }
+    params.planes = planes;
+
+    let sz = scope.roi.size();
+    let fg_orig: Vec<bool> = scope
+        .roi
+        .data
+        .iter()
+        .map(|&v| v == scope.target_label)
+        .collect();
+    let phi_orig = sdf_3d(&fg_orig, sz, sp);
+    opts.verify_mode = RenderMode::Raking;
+    if opts.render_only_labels.is_none() && ws.config()?.labels.len() > 1 {
+        opts.render_only_labels = Some(vec![scope.target_label]);
+    }
+
+    if let Some(sw) = sweep {
+        let (pname, vals) = parse_sweep_spec(sw)?;
+        let max_shift_mm = if matches!(pname.as_str(), "max_shift" | "max-shift-mm") {
+            vals.iter()
+                .copied()
+                .fold(params.max_shift_mm as f64, f64::max) as f32
+        } else {
+            params.max_shift_mm
+        };
+        let write_active = scope.writable_mask((max_shift_mm.abs() / min_sp).ceil() + 2.0);
+        return run_parameter_sweep(
+            ws,
+            branch,
+            head,
+            &man,
+            "blend-seam",
+            &pname,
+            &vals,
+            Some(scope.selection_box),
+            RenderMode::Raking,
+            opts.preview_slice_axis,
+            opts.render_only_labels.as_deref(),
+            |v| {
+                let mut p = params.clone();
+                match pname.as_str() {
+                    "band" | "band_mm" | "band-mm" => p.band_mm = v as f32,
+                    "sigma_normal" | "sigma-normal" | "sigma" => p.sigma_normal_mm = v as f32,
+                    "sigma_tangent" | "sigma-tangent" => p.sigma_tangent_mm = v as f32,
+                    "max_shift" | "max-shift-mm" => p.max_shift_mm = v as f32,
+                    _ => {
+                        return Err(MaskctlError::usage(format!(
+                            "unsupported blend-seam sweep param {pname:?} (use band, sigma_normal, sigma_tangent, max_shift)"
+                        )));
+                    }
+                }
+                let out_phi = blend_seam_sdf(
+                    &phi_orig,
+                    &fg_orig,
+                    &write_active,
+                    scope.padded_box.min,
+                    sz,
+                    sp,
+                    &p,
+                );
+                let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
+                let new_roi = merge_binary_edit(
+                    &scope.roi,
+                    &new_fg,
+                    &write_active,
+                    scope.target_label,
+                    &opts.write_policy,
+                );
+                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                Ok((
+                    next_man,
+                    stats.clone(),
+                    json!({ pname.clone(): v, "planes": p.planes.len() }),
+                    format!("+{} -{}", stats.added, stats.removed),
+                    format!("blend-seam {pname}={v} on label {}", scope.target_label),
+                ))
+            },
+        );
+    }
+
+    let write_active = scope.writable_mask((params.max_shift_mm.abs() / min_sp).ceil() + 2.0);
+    let out_phi = blend_seam_sdf(
+        &phi_orig,
+        &fg_orig,
+        &write_active,
+        scope.padded_box.min,
+        sz,
+        sp,
+        &params,
+    );
+    let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
+    let new_roi = merge_binary_edit(
+        &scope.roi,
+        &new_fg,
+        &write_active,
+        scope.target_label,
+        &opts.write_policy,
+    );
+    check_structural_guards(
+        &scope.roi,
+        &new_roi,
+        scope.target_label,
+        man.geometry.spacing,
+        &opts,
+    )?;
+    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    finalize_edit(
+        ws,
+        branch,
+        head,
+        &man,
+        &next_man,
+        &stats,
+        Some(scope.selection_box),
+        "blend-seam",
+        serde_json::to_value(&params)?,
+        format!(
+            "blend-seam ({} plane(s), band={:.1}mm) on label {}",
+            params.planes.len(),
+            params.band_mm,
+            scope.target_label
+        ),
+        json!({ "label": scope.target_label, "planes": params.planes.len() }),
+        &opts,
+        started,
     )
 }
 

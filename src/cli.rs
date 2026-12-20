@@ -1,7 +1,7 @@
 //! `clap` command-line front end with `--json`, `--fields`, swarm `-b`/`MASKCTL_BRANCH`,
 //! universal `--preview`/`--sweep`/`--verify`, and deterministic exit codes (`0/1/2/3`).
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -17,6 +17,7 @@ use crate::ops::destep::DestepParams;
 use crate::ops::harness::{EditOptions, WritePolicy};
 use crate::ops::pipeline::PipelineStep;
 use crate::ops::sculpt::{SculptAction, SculptPrim};
+use crate::ops::seam::BlendSeamParams;
 use crate::ops::sharpen::{SharpenMode, SharpenParams};
 use crate::ops::smooth::{SmoothMethod, SmoothParams};
 use crate::ops::straighten::{StraightenMode, StraightenParams, WarpHandle};
@@ -568,8 +569,12 @@ pub enum Commands {
     Destep {
         #[command(flatten)]
         edit: CommonEditArgs,
+        /// Stepping axis: z | y | x | auto (multi-axis balanced fairing for tilted/fused scans)
         #[arg(long, default_value = "z")]
         axis: String,
+        /// Arbitrary tilted CT slice normal in voxel space: NX NY NZ (overrides --axis)
+        #[arg(long, num_args = 3, allow_hyphen_values = true)]
+        normal: Option<Vec<f32>>,
         #[arg(long, default_value_t = 2.0)]
         sigma_axis: f32,
         #[arg(long, default_value_t = 0.75)]
@@ -590,6 +595,35 @@ pub enum Commands {
         #[arg(long, num_args = 3)]
         band: Option<Vec<String>>,
         /// Parallel visual sweep, e.g. `--sweep sigma_axis=1.5,2.5,3.5`
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Seamlessly blend registration steps/lips across one or more 3D scan-fusion seam planes
+    BlendSeam {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        /// Axis-aligned seam plane: AXIS COORD (repeatable, e.g. `--axis-plane z 459 --axis-plane y 462`)
+        #[arg(long = "axis-plane", num_args = 2, action = clap::ArgAction::Append)]
+        axis_planes: Vec<String>,
+        /// Arbitrary seam plane: OX OY OZ NX NY NZ (repeatable)
+        #[arg(long = "plane", num_args = 6, allow_hyphen_values = true, action = clap::ArgAction::Append)]
+        planes: Vec<f64>,
+        #[arg(long, default_value_t = 5.0)]
+        band_mm: f32,
+        #[arg(long, default_value_t = 3.0)]
+        sigma_normal_mm: f32,
+        #[arg(long, default_value_t = 1.0)]
+        sigma_tangent_mm: f32,
+        #[arg(long, default_value_t = 2)]
+        iterations: usize,
+        #[arg(long, default_value_t = 1.6)]
+        max_shift_mm: f32,
+        #[arg(long, default_value_t = 1.2)]
+        min_thickness_mm: f32,
+        #[arg(long, default_value_t = 4.0)]
+        feather_vox: f32,
+        /// Parallel visual sweep, e.g. `--sweep sigma_normal=2.0,3.5,5.0`
         #[arg(long)]
         sweep: Option<String>,
     },
@@ -736,7 +770,7 @@ pub enum Commands {
         chisel: Option<Vec<f64>>,
     },
 
-    /// Unified topological cleanup: drop islands, fill enclosed cavities, despeckle spurs, fix pinches
+    /// Unified topological cleanup: drop islands, fill cavities, heal thin-wall holes, despeckle, fix pinches
     Clean {
         #[command(flatten)]
         edit: CommonEditArgs,
@@ -752,6 +786,14 @@ pub enum Commands {
         fill_cavities: bool,
         #[arg(long)]
         max_cavity_voxels: Option<u64>,
+        /// Heal small through-holes in thin plates via anisotropic pancake closing (preserves curvature!)
+        #[arg(long)]
+        heal_holes: bool,
+        #[arg(long, default_value_t = 4.0)]
+        max_hole_mm: f32,
+        /// Normal axis of the perforated thin wall: x | y | z | sagittal | coronal | axial
+        #[arg(long)]
+        hole_axis: Option<String>,
         #[arg(long, default_value_t = 0)]
         despeckle: usize,
         #[arg(long)]
@@ -1000,23 +1042,35 @@ pub fn run() -> i32 {
                 } else {
                     env.insert("data".into(), val);
                 }
-                println!("{}", Value::Object(env));
+                write_stdout(&format!("{}\n", Value::Object(env)));
             } else if let Some(ascii) = val.get("ascii").and_then(Value::as_str) {
-                print!("{ascii}");
+                write_stdout(ascii);
             } else {
-                println!("{}", format_human(&val, 0));
+                write_stdout(&format!("{}\n", format_human(&val, 0)));
             }
             EXIT_OK
         }
         Err(err) => {
             let code = err.exit_code();
             if json_out {
-                println!("{}", json!({ "ok": false, "error": err.to_json() }));
+                write_stdout(&format!(
+                    "{}\n",
+                    json!({ "ok": false, "error": err.to_json() })
+                ));
             } else {
-                eprintln!("error [{}]: {}", err.code(), err);
+                let _ = writeln!(io::stderr().lock(), "error [{}]: {}", err.code(), err);
             }
             code
         }
+    }
+}
+
+fn write_stdout(s: &str) {
+    let mut out = io::stdout().lock();
+    if let Err(e) = out.write_all(s.as_bytes())
+        && e.kind() != io::ErrorKind::BrokenPipe
+    {
+        let _ = writeln!(io::stderr().lock(), "error [io]: {e}");
     }
 }
 
@@ -1477,6 +1531,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
         Commands::Destep {
             edit,
             axis,
+            normal,
             sigma_axis,
             sigma_ortho,
             iterations,
@@ -1505,6 +1560,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
             };
             let params = DestepParams {
                 axis: 2,
+                normal: normal.map(|v| [v[0], v[1], v[2]]),
+                isotropic: false,
                 sigma_axis,
                 sigma_ortho,
                 iterations,
@@ -1523,6 +1580,59 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 edit.to_box()?,
                 edit.label.as_deref(),
                 &axis,
+                params,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::BlendSeam {
+            edit,
+            axis_planes,
+            planes,
+            band_mm,
+            sigma_normal_mm,
+            sigma_tangent_mm,
+            iterations,
+            max_shift_mm,
+            min_thickness_mm,
+            feather_vox,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let mut ap = Vec::new();
+            for pair in axis_planes.as_chunks::<2>().0 {
+                let pos: f64 = pair[1]
+                    .parse()
+                    .map_err(|_| MaskctlError::usage("--axis-plane COORD must be numeric"))?;
+                ap.push((pair[0].clone(), pos));
+            }
+            let mut ep = Vec::new();
+            for chunk in planes.as_chunks::<6>().0 {
+                ep.push((
+                    [chunk[0], chunk[1], chunk[2]],
+                    [chunk[3], chunk[4], chunk[5]],
+                ));
+            }
+            let params = BlendSeamParams {
+                planes: Vec::new(),
+                band_mm,
+                sigma_normal_mm,
+                sigma_tangent_mm,
+                iterations,
+                max_shift_mm,
+                min_thickness_mm,
+                feather_vox,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::blend_seam(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                &ap,
+                &ep,
                 params,
                 sweep.as_deref(),
                 opts,
@@ -1799,11 +1909,18 @@ fn dispatch(cli: Cli) -> Result<Value> {
             keep_largest,
             fill_cavities,
             max_cavity_voxels,
+            heal_holes,
+            max_hole_mm,
+            hole_axis,
             despeckle,
             fix_pinches,
         } => {
             let head = ws.resolve_rev(&branch, None)?;
             let man = ws.manifest(head)?;
+            let resolved_hole_axis = hole_axis
+                .as_deref()
+                .map(|s| man.geometry.resolve_axis(s))
+                .transpose()?;
             let params = CleanParams {
                 drop_islands: drop_islands
                     || min_voxels.is_some()
@@ -1813,6 +1930,9 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 keep_largest,
                 fill_cavities: fill_cavities || max_cavity_voxels.is_some(),
                 max_cavity_voxels,
+                heal_holes,
+                max_hole_mm,
+                hole_axis: resolved_hole_axis,
                 despeckle_iters: despeckle,
                 fix_pinches,
             };

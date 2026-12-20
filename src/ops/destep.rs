@@ -4,13 +4,20 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::math::sdf::{
-    attachment_feather_weights, estimate_thickness_3d, gaussian_blur_3d, mean_curvature_3d,
+    attachment_feather_weights, directional_blur_1d, estimate_thickness_3d, gaussian_blur_3d,
+    mean_curvature_3d,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DestepParams {
     /// Stepping axis (`0=x, 1=y, 2=z`; default `2`).
     pub axis: usize,
+    /// Optional arbitrary tilted CT slice normal in voxel space (overrides `axis`).
+    #[serde(default)]
+    pub normal: Option<[f32; 3]>,
+    /// Multi-axis isotropic/balanced stair-step fairing (`--axis auto`, for fused/tilted scans).
+    #[serde(default)]
+    pub isotropic: bool,
     /// Smoothing sigma along the stepping axis (in voxels).
     pub sigma_axis: f32,
     /// Smoothing sigma along the two orthogonal axes (in voxels).
@@ -35,6 +42,8 @@ impl Default for DestepParams {
     fn default() -> Self {
         Self {
             axis: 2,
+            normal: None,
+            isotropic: false,
             sigma_axis: 2.0,
             sigma_ortho: 0.75,
             iterations: 2,
@@ -60,15 +69,32 @@ pub fn destep_sdf(
 ) -> Vec<f32> {
     let [nx, ny, nz] = dims;
     let total = nx * ny * nz;
-    let mut sigma_vox = [params.sigma_ortho; 3];
-    sigma_vox[params.axis.min(2)] = params.sigma_axis;
-
-    // 1. Anisotropic SDF fairing along the stepping axis (no negative reverse pass along `axis`
-    //    so CT terraces stay smoothed), followed by zero-mean narrow-band shift compensation to
-    //    prevent global shrinkage on convex domes!
+    // 1. Anisotropic (or tilted-normal / multi-axis) SDF fairing along the stepping direction,
+    //    followed by zero-mean narrow-band shift compensation to prevent global shrinkage on domes!
     let mut faired = phi_orig.to_vec();
-    for _ in 0..params.iterations.max(1) {
-        faired = gaussian_blur_3d(&faired, dims, sigma_vox);
+    if let Some(n) = params.normal {
+        let iso_ortho = [params.sigma_ortho; 3];
+        for _ in 0..params.iterations.max(1) {
+            faired = directional_blur_1d(&faired, dims, n, params.sigma_axis);
+            if params.sigma_ortho > 1e-3 {
+                faired = gaussian_blur_3d(&faired, dims, iso_ortho);
+            }
+        }
+    } else if params.isotropic {
+        let iso = [
+            params.sigma_axis * 0.7,
+            params.sigma_axis * 0.7,
+            params.sigma_axis,
+        ];
+        for _ in 0..params.iterations.max(1) {
+            faired = gaussian_blur_3d(&faired, dims, iso);
+        }
+    } else {
+        let mut sigma_vox = [params.sigma_ortho; 3];
+        sigma_vox[params.axis.min(2)] = params.sigma_axis;
+        for _ in 0..params.iterations.max(1) {
+            faired = gaussian_blur_3d(&faired, dims, sigma_vox);
+        }
     }
     let band_mm = 2.0 * spacing[0].max(spacing[1]).max(spacing[2]);
     let (sum_diff, cnt_diff): (f64, u64) = phi_orig

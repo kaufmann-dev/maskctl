@@ -264,12 +264,39 @@ pub fn scan_cavities(
     let total_found = ranked.len();
     let total_vox: u64 = ranked.iter().map(|(c, _)| *c).sum();
     let vox_vol = manifest.geometry.voxel_volume_mm3();
+    let [sx, sy, sz_len] = sz;
     let mut items = Vec::new();
     for (idx, (cnt, coords)) in ranked.into_iter().take(limit).enumerate() {
         let n = idx + 1;
         let sel_name = format!("scan.cavities.{n}");
         save_scan_selection(ws, branch, rev, &sel_name, &coords)?;
         let (bb, c, wc) = coords_stats(&coords, manifest);
+        // Identify surrounding label from an adjacent foreground voxel of the cavity.
+        let host_label = coords
+            .first()
+            .and_then(|&[gx, gy, gz]| {
+                let lx = (gx - padded.min[0]) as usize;
+                let ly = (gy - padded.min[1]) as usize;
+                let lz = (gz - padded.min[2]) as usize;
+                for (nx1, ny1, nz1) in [
+                    (lx.wrapping_sub(1), ly, lz),
+                    (lx + 1, ly, lz),
+                    (lx, ly.wrapping_sub(1), lz),
+                    (lx, ly + 1, lz),
+                    (lx, ly, lz.wrapping_sub(1)),
+                    (lx, ly, lz + 1),
+                ] {
+                    if nx1 < sx && ny1 < sy && nz1 < sz_len {
+                        let v = roi.get_local(nx1, ny1, nz1);
+                        if v != 0 {
+                            return Some(v);
+                        }
+                    }
+                }
+                None
+            })
+            .or_else(|| labels.and_then(|ls| ls.first().copied()))
+            .unwrap_or(0);
         items.push(ScanItem {
             n,
             kind: "cavities".into(),
@@ -279,6 +306,8 @@ pub fn scan_cavities(
             world_centroid: wc,
             bbox: bb,
             metrics: json!({
+                "label": host_label,
+                "label_name": ws.label_name(host_label),
                 "voxels": cnt,
                 "volume_mm3": cnt as f64 * vox_vol,
             }),
