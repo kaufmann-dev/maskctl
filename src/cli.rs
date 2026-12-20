@@ -609,15 +609,18 @@ pub enum Commands {
         /// Arbitrary seam plane: OX OY OZ NX NY NZ (repeatable)
         #[arg(long = "plane", num_args = 6, allow_hyphen_values = true, action = clap::ArgAction::Append)]
         planes: Vec<f64>,
-        #[arg(long, default_value_t = 5.0)]
+        /// Bounded inner-scan FOV box: X0 Y0 Z0 X1 Y1 Z1 (auto-derives finite interior seam faces, e.g. CBCT inside CT)
+        #[arg(long = "seam-box", num_args = 6)]
+        seam_box: Option<Vec<f64>>,
+        #[arg(long, default_value_t = 6.0)]
         band_mm: f32,
-        #[arg(long, default_value_t = 3.0)]
+        #[arg(long, default_value_t = 3.5)]
         sigma_normal_mm: f32,
         #[arg(long, default_value_t = 1.0)]
         sigma_tangent_mm: f32,
-        #[arg(long, default_value_t = 2)]
+        #[arg(long, default_value_t = 1)]
         iterations: usize,
-        #[arg(long, default_value_t = 1.6)]
+        #[arg(long, default_value_t = 1.8)]
         max_shift_mm: f32,
         #[arg(long, default_value_t = 1.2)]
         min_thickness_mm: f32,
@@ -1589,6 +1592,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             edit,
             axis_planes,
             planes,
+            seam_box,
             band_mm,
             sigma_normal_mm,
             sigma_tangent_mm,
@@ -1614,6 +1618,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                     [chunk[3], chunk[4], chunk[5]],
                 ));
             }
+            let parsed_seam_box = seam_box.map(|v| [v[0], v[1], v[2], v[3], v[4], v[5]]);
             let params = BlendSeamParams {
                 planes: Vec::new(),
                 band_mm,
@@ -1633,6 +1638,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 edit.label.as_deref(),
                 &ap,
                 &ep,
+                parsed_seam_box,
                 params,
                 sweep.as_deref(),
                 opts,

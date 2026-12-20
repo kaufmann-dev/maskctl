@@ -752,11 +752,12 @@ fn blend_seam_and_heal_thin_holes_preserve_adjacent_walls() {
             planes: vec![SeamPlane {
                 origin_voxel: [16.0, 16.0, 16.0],
                 normal_voxel: [0.0, 0.0, 1.0],
+                bounds_voxel: Some(([0.0, 0.0, 16.0], [32.0, 18.0, 16.0])),
             }],
             band_mm: 2.8,
             sigma_normal_mm: 2.0,
             sigma_tangent_mm: 0.6,
-            iterations: 2,
+            iterations: 1,
             max_shift_mm: 1.2,
             min_thickness_mm: 0.0,
             feather_vox: 0.0,
@@ -781,4 +782,12 @@ fn blend_seam_and_heal_thin_holes_preserve_adjacent_walls() {
         jump_after <= 1,
         "seam step at z=15->16 should be smoothed to <=1 voxel, got {jump_after}"
     );
+    // Outside the bounded seam face (`y > 18 + band_vox = 25`), voxels on z=16 must be untouched.
+    for x in 0..32 {
+        assert_eq!(
+            out_fg[x + 32 * (27 + 32 * 16)],
+            step_fg[x + 32 * (27 + 32 * 16)],
+            "bounded seam face must not modify voxels past y_max + band"
+        );
+    }
 }

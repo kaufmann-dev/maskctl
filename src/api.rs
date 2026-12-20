@@ -2842,6 +2842,7 @@ pub fn blend_seam(
     label_spec: Option<&str>,
     axis_planes: &[(String, f64)],
     explicit_planes: &[([f64; 3], [f64; 3])],
+    seam_box: Option<[f64; 6]>,
     mut params: BlendSeamParams,
     sweep: Option<&str>,
     mut opts: EditOptions,
@@ -2856,9 +2857,9 @@ pub fn blend_seam(
         man.geometry.spacing[2] as f32,
     ];
     let min_sp = sp[0].min(sp[1]).min(sp[2]).max(1e-4);
-    let pad = ((params.band_mm + params.sigma_normal_mm * 3.0) / min_sp)
+    let pad = ((params.band_mm + params.sigma_normal_mm * 4.5) / min_sp)
         .ceil()
-        .max(10.0) as u32;
+        .max(12.0) as u32;
     let scope = resolve_edit_scope(
         ws,
         branch,
@@ -2879,17 +2880,65 @@ pub fn blend_seam(
         planes.push(SeamPlane {
             origin_voxel: o,
             normal_voxel: n,
+            bounds_voxel: None,
         });
     }
     for &(o, n) in explicit_planes {
         planes.push(SeamPlane {
             origin_voxel: o,
             normal_voxel: n,
+            bounds_voxel: None,
         });
+    }
+    if let Some([x0, y0, z0, x1, y1, z1]) = seam_box {
+        let bmin = [x0.min(x1), y0.min(y1), z0.min(z1)];
+        let bmax = [x0.max(x1), y0.max(y1), z0.max(z1)];
+        let dims_f = [
+            f64::from(man.geometry.dimensions[0]),
+            f64::from(man.geometry.dimensions[1]),
+            f64::from(man.geometry.dimensions[2]),
+        ];
+        // Add each face of the inner FOV box that lies strictly inside the volume.
+        for ax in 0..3 {
+            if bmin[ax] > 0.5 && bmin[ax] < dims_f[ax] - 1.5 {
+                let mut fmin = bmin;
+                let mut fmax = bmax;
+                fmin[ax] = bmin[ax];
+                fmax[ax] = bmin[ax];
+                let mut n = [0.0; 3];
+                n[ax] = 1.0;
+                planes.push(SeamPlane {
+                    origin_voxel: [
+                        0.5 * (fmin[0] + fmax[0]),
+                        0.5 * (fmin[1] + fmax[1]),
+                        0.5 * (fmin[2] + fmax[2]),
+                    ],
+                    normal_voxel: n,
+                    bounds_voxel: Some((fmin, fmax)),
+                });
+            }
+            if bmax[ax] > 0.5 && bmax[ax] < dims_f[ax] - 1.5 {
+                let mut fmin = bmin;
+                let mut fmax = bmax;
+                fmin[ax] = bmax[ax];
+                fmax[ax] = bmax[ax];
+                let mut n = [0.0; 3];
+                n[ax] = 1.0;
+                planes.push(SeamPlane {
+                    origin_voxel: [
+                        0.5 * (fmin[0] + fmax[0]),
+                        0.5 * (fmin[1] + fmax[1]),
+                        0.5 * (fmin[2] + fmax[2]),
+                    ],
+                    normal_voxel: n,
+                    bounds_voxel: Some((fmin, fmax)),
+                });
+            }
+        }
     }
     if planes.is_empty() {
         return Err(MaskctlError::usage(
-            "blend-seam requires at least one --axis-plane AXIS COORD or --plane OX OY OZ NX NY NZ",
+            "blend-seam requires at least one --seam-box, --axis-plane AXIS COORD, or --plane OX OY OZ NX NY NZ",
         ));
     }
     params.planes = planes;

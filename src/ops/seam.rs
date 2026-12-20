@@ -16,6 +16,11 @@ use crate::math::sdf::{
 pub struct SeamPlane {
     pub origin_voxel: [f64; 3],
     pub normal_voxel: [f64; 3],
+    /// Optional finite bounding box `(min_voxel, max_voxel)` restricting where this seam face
+    /// is active (e.g., an L-shaped CBCT-inside-CT fusion FOV boundary). Outside `bounds_voxel`,
+    /// distance grows smoothly from the face edge so no stripe is created past the FOV corner.
+    #[serde(default)]
+    pub bounds_voxel: Option<([f64; 3], [f64; 3])>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,18 +42,44 @@ impl Default for BlendSeamParams {
     fn default() -> Self {
         Self {
             planes: Vec::new(),
-            band_mm: 5.0,
-            sigma_normal_mm: 3.0,
+            band_mm: 6.0,
+            sigma_normal_mm: 3.5,
             sigma_tangent_mm: 1.0,
-            iterations: 2,
-            max_shift_mm: 1.6,
+            iterations: 1,
+            max_shift_mm: 1.8,
             min_thickness_mm: 1.2,
             feather_vox: 4.0,
         }
     }
 }
 
-/// Blend continuous SDF smoothly across one or more 3D scan-fusion seam planes.
+/// Physical distance (mm) from global voxel `gp` to a (possibly bounded) seam plane.
+#[inline]
+fn seam_distance_mm(
+    gp: DVec3,
+    orig: DVec3,
+    nh: DVec3,
+    mm_per_vox: f64,
+    bounds: Option<([f64; 3], [f64; 3])>,
+    sp: [f32; 3],
+) -> f32 {
+    if let Some((bmin, bmax)) = bounds {
+        let signed = (gp - orig).dot(nh);
+        let proj = gp - nh * signed;
+        let cx = proj.x.clamp(bmin[0], bmax[0]);
+        let cy = proj.y.clamp(bmin[1], bmax[1]);
+        let cz = proj.z.clamp(bmin[2], bmax[2]);
+        let dx = (gp.x - cx) * f64::from(sp[0]);
+        let dy = (gp.y - cy) * f64::from(sp[1]);
+        let dz = (gp.z - cz) * f64::from(sp[2]);
+        (dx * dx + dy * dy + dz * dz).sqrt() as f32
+    } else {
+        ((gp - orig).dot(nh).abs() * mm_per_vox) as f32
+    }
+}
+
+/// Blend continuous SDF smoothly across one or more 3D scan-fusion seam planes using 4th-order
+/// curvature-preserving Twicing (`2*G_σ - G_{√2·σ}`) so curved domes never groove or shrink.
 pub fn blend_seam_sdf(
     phi_orig: &[f32],
     fg_orig: &[bool],
@@ -70,8 +101,17 @@ pub fn blend_seam_sdf(
         spacing[2].max(1e-4),
     ];
 
+    struct NormPlane {
+        orig: DVec3,
+        nh: DVec3,
+        mm_per_vox: f64,
+        dir_f: [f32; 3],
+        sigma_n_vox: f32,
+        bounds: Option<([f64; 3], [f64; 3])>,
+    }
+
     // Normalize each seam plane and precompute its voxel-space normal & physical scale.
-    let norm_planes: Vec<(DVec3, DVec3, f64, [f32; 3], f32)> = params
+    let norm_planes: Vec<NormPlane> = params
         .planes
         .iter()
         .filter_map(|p| {
@@ -85,13 +125,14 @@ pub fn blend_seam_sdf(
                 .hypot((nh.y * f64::from(sp[1])).hypot(nh.z * f64::from(sp[2])))
                 .max(1e-4);
             let sigma_n_vox = (params.sigma_normal_mm as f64 / mm_per_vox) as f32;
-            Some((
-                DVec3::from_array(p.origin_voxel),
+            Some(NormPlane {
+                orig: DVec3::from_array(p.origin_voxel),
                 nh,
                 mm_per_vox,
-                [nh.x as f32, nh.y as f32, nh.z as f32],
+                dir_f: [nh.x as f32, nh.y as f32, nh.z as f32],
                 sigma_n_vox,
-            ))
+                bounds: p.bounds_voxel,
+            })
         })
         .collect();
     if norm_planes.is_empty() {
@@ -105,14 +146,20 @@ pub fn blend_seam_sdf(
         params.sigma_tangent_mm / sp[1],
         params.sigma_tangent_mm / sp[2],
     ];
+    let sqrt2 = std::f32::consts::SQRT_2;
+    let sigma_tan_vox_w = [
+        sigma_tan_vox[0] * sqrt2,
+        sigma_tan_vox[1] * sqrt2,
+        sigma_tan_vox[2] * sqrt2,
+    ];
     let max_sp = sp[0].max(sp[1]).max(sp[2]);
-    let band_surface_mm = 2.0 * max_sp;
     let iters = params.iterations.max(1);
 
     struct PlaneSubField {
         orig: DVec3,
         nh: DVec3,
         mm_per_vox: f64,
+        bounds: Option<([f64; 3], [f64; 3])>,
         sub_min: [usize; 3],
         sub_dims: [usize; 3],
         data: Vec<f32>,
@@ -120,27 +167,43 @@ pub fn blend_seam_sdf(
 
     let faired_per_plane: Vec<PlaneSubField> = norm_planes
         .iter()
-        .filter_map(|&(orig, nh, mm_per_vox, dir_f, sigma_n_vox)| {
-            // Compute exact sub-box inside `dims` that contains the seam ribbon plus blur support.
+        .filter_map(|np| {
+            // Compute exact sub-box inside `dims` that contains the seam ribbon plus Twicing blur support.
             let pad_mm = params.band_mm
-                + (iters as f32) * (3.0 * params.sigma_normal_mm + 3.0 * params.sigma_tangent_mm)
+                + (iters as f32)
+                    * (3.0 * sqrt2 * params.sigma_normal_mm
+                        + 3.0 * sqrt2 * params.sigma_tangent_mm)
                 + 2.0 * max_sp;
             let mut sub_min = [0usize; 3];
             let mut sub_max = [nx, ny, nz]; // exclusive
-            let nh_arr = [nh.x, nh.y, nh.z];
-            let orig_arr = [orig.x, orig.y, orig.z];
-            // If nearly axis-aligned on axis `a`, tighten that axis to the exact slab around `orig[a]`.
-            for a in 0..3 {
-                if nh_arr[a].abs() > 0.995 {
-                    let center_local = orig_arr[a] - f64::from(roi_origin[a]);
+            let nh_arr = [np.nh.x, np.nh.y, np.nh.z];
+            let orig_arr = [np.orig.x, np.orig.y, np.orig.z];
+            if let Some((bmin, bmax)) = np.bounds {
+                for a in 0..3 {
                     let half_vox = (f64::from(pad_mm) / f64::from(sp[a])).ceil();
-                    let lo = (center_local - half_vox).floor().max(0.0) as usize;
-                    let hi = ((center_local + half_vox).ceil().max(0.0) as usize).min(dims[a]);
+                    let lo_g = bmin[a] - half_vox - f64::from(roi_origin[a]);
+                    let hi_g = bmax[a] + half_vox - f64::from(roi_origin[a]);
+                    let lo = lo_g.floor().max(0.0) as usize;
+                    let hi = (hi_g.ceil().max(0.0) as usize).min(dims[a]);
                     if lo >= hi {
                         return None;
                     }
                     sub_min[a] = lo;
                     sub_max[a] = hi;
+                }
+            } else {
+                for a in 0..3 {
+                    if nh_arr[a].abs() > 0.995 {
+                        let center_local = orig_arr[a] - f64::from(roi_origin[a]);
+                        let half_vox = (f64::from(pad_mm) / f64::from(sp[a])).ceil();
+                        let lo = (center_local - half_vox).floor().max(0.0) as usize;
+                        let hi = ((center_local + half_vox).ceil().max(0.0) as usize).min(dims[a]);
+                        if lo >= hi {
+                            return None;
+                        }
+                        sub_min[a] = lo;
+                        sub_max[a] = hi;
+                    }
                 }
             }
             let sub_dims = [
@@ -164,54 +227,45 @@ pub fn blend_seam_sdf(
                 });
 
             let blur_band = Some(
-                2.0 * (3.0 * sigma_n_vox * max_sp + 3.0 * params.sigma_tangent_mm)
+                2.0 * (3.0 * sqrt2 * np.sigma_n_vox * max_sp
+                    + 3.0 * sqrt2 * params.sigma_tangent_mm)
                     + params.max_shift_mm.abs()
                     + 4.0 * max_sp,
             );
             for _ in 0..iters {
-                cur = directional_blur_1d_banded(&cur, sub_dims, dir_f, sigma_n_vox, blur_band);
+                // 4th-order curvature-preserving Twicing along the seam normal:
+                // `2 * G_σ - G_{√2·σ}` preserves any quadratic dome curvature to zero error!
+                let g1 =
+                    directional_blur_1d_banded(&cur, sub_dims, np.dir_f, np.sigma_n_vox, blur_band);
+                let g2 = directional_blur_1d_banded(
+                    &cur,
+                    sub_dims,
+                    np.dir_f,
+                    np.sigma_n_vox * sqrt2,
+                    blur_band,
+                );
+                cur = g1
+                    .par_iter()
+                    .zip(g2.par_iter())
+                    .map(|(&a, &b)| 2.0 * a - b)
+                    .collect();
+
                 if params.sigma_tangent_mm > 1e-3 {
-                    cur = gaussian_blur_3d(&cur, sub_dims, sigma_tan_vox);
+                    let t1 = gaussian_blur_3d(&cur, sub_dims, sigma_tan_vox);
+                    let t2 = gaussian_blur_3d(&cur, sub_dims, sigma_tan_vox_w);
+                    cur = t1
+                        .par_iter()
+                        .zip(t2.par_iter())
+                        .map(|(&a, &b)| 2.0 * a - b)
+                        .collect();
                 }
             }
 
-            // Zero-mean compensation specifically on surface voxels inside this seam ribbon.
-            let (sum_d, cnt_d): (f64, u64) = (0..sub_dims[2])
-                .into_par_iter()
-                .map(|sz_i| {
-                    let z = sub_min[2] + sz_i;
-                    let gz = f64::from(roi_origin[2] + z as u32);
-                    let mut s = 0.0f64;
-                    let mut c = 0u64;
-                    for sy_i in 0..sub_dims[1] {
-                        let y = sub_min[1] + sy_i;
-                        let gy = f64::from(roi_origin[1] + y as u32);
-                        for sx_i in 0..sub_dims[0] {
-                            let x = sub_min[0] + sx_i;
-                            let gi = x + nx * (y + ny * z);
-                            if !active[gi] || phi_orig[gi].abs() > band_surface_mm {
-                                continue;
-                            }
-                            let gp = DVec3::new(f64::from(roi_origin[0] + x as u32), gy, gz);
-                            let d_mm = ((gp - orig).dot(nh).abs() * mm_per_vox) as f32;
-                            if d_mm <= params.band_mm {
-                                let si = sx_i + sub_dims[0] * (sy_i + sub_dims[1] * sz_i);
-                                s += f64::from(cur[si] - phi_orig[gi]);
-                                c += 1;
-                            }
-                        }
-                    }
-                    (s, c)
-                })
-                .reduce(|| (0.0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-            if cnt_d > 0 {
-                let bias = (sum_d / cnt_d as f64) as f32;
-                cur.par_iter_mut().for_each(|v| *v -= bias);
-            }
             Some(PlaneSubField {
-                orig,
-                nh,
-                mm_per_vox,
+                orig: np.orig,
+                nh: np.nh,
+                mm_per_vox: np.mm_per_vox,
+                bounds: np.bounds,
                 sub_min,
                 sub_dims,
                 data: cur,
@@ -232,7 +286,6 @@ pub fn blend_seam_sdf(
         .enumerate()
         .for_each(|(z, slice_out)| {
             let gz = f64::from(roi_origin[2] + z as u32);
-            // Quick slice-level skip if z is outside every plane's sub_z range.
             let any_z = faired_per_plane
                 .iter()
                 .any(|pf| z >= pf.sub_min[2] && z < pf.sub_min[2] + pf.sub_dims[2]);
@@ -270,7 +323,8 @@ pub fn blend_seam_sdf(
                         {
                             continue;
                         }
-                        let d_mm = ((gp - pf.orig).dot(pf.nh).abs() * pf.mm_per_vox) as f32;
+                        let d_mm =
+                            seam_distance_mm(gp, pf.orig, pf.nh, pf.mm_per_vox, pf.bounds, sp);
                         if d_mm >= params.band_mm {
                             continue;
                         }

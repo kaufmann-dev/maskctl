@@ -44,7 +44,7 @@ maskctl commit-preview <preview_id> --verify --json
 Notes:
 - `--protect-features` is ON by default (freezes high-curvature teeth, rims, and foramina); pass `--no-protect-features` only inside clean broad areas like the skull vault.
 - Use `--axis auto` for multi-axis/fused scans or `--normal NX NY NZ` for tilted CT slice planes.
-- Use `maskctl blend-seam --axis-plane z 459 --axis-plane y 462 --band-mm 5.0` to remove registration steps along CBCT/CT scan-fusion seams without modifying bone outside the seam ribbon.
+- Use `maskctl blend-seam --seam-box 0 0 0 615 461.5 461.5 --band-mm 8.0` (for bounded CBCT-inside-CT FOV seams) or `--axis-plane z 461.5 --axis-plane y 461.5` to remove scan-fusion registration steps with 4th-order curvature-preserving fairing (zero dome grooving) and zero edits outside the seam ribbon.
 - Use `maskctl clean --heal-holes --max-hole-mm 4.0 --hole-axis x` to close small unintended thin-wall perforations (e.g., nasal septum, cribriform plate, orbital walls) along the wall's tangent plane without straightening the wall or bridging across airways.
 - `--min-thickness-mm 1.4` prevents thinning fragile walls like the orbital floor.
 - Use `--band z 320 380` to ramp smoothly from frozen (`<=320`) to fully faired (`>=380`).
