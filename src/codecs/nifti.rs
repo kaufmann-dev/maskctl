@@ -744,6 +744,9 @@ pub fn write_nifti(
     hdr[44..46].copy_from_slice(&(dims[1] as i16).to_le_bytes());
     hdr[46..48].copy_from_slice(&(dims[2] as i16).to_le_bytes());
     hdr[48..50].copy_from_slice(&1i16.to_le_bytes());
+    hdr[50..52].copy_from_slice(&1i16.to_le_bytes());
+    hdr[52..54].copy_from_slice(&1i16.to_le_bytes());
+    hdr[54..56].copy_from_slice(&1i16.to_le_bytes());
 
     let (dt_code, bitpix): (i16, i16) = match dtype {
         StorageDtype::U8 => (2, 8),

@@ -33,6 +33,13 @@ fn roundtrip_nifti_nrrd_mha_and_labels() {
     for ext in ["test.nii", "test.nii.gz", "test.nrrd", "test.mha"] {
         let p = dir.path().join(ext);
         save_volume(&p, &geom, &buf, &names, ExportDtype::Auto, false).unwrap();
+        if ext == "test.nii" {
+            let raw = std::fs::read(&p).unwrap();
+            let dim: Vec<i16> = (0..8)
+                .map(|i| i16::from_le_bytes([raw[40 + i * 2], raw[41 + i * 2]]))
+                .collect();
+            assert_eq!(dim, vec![3, 16, 12, 10, 1, 1, 1, 1]);
+        }
         let loaded = load_volume(&p).unwrap();
         assert_eq!(loaded.geometry.dimensions, dims, "dims mismatch on {ext}");
         assert_eq!(
