@@ -2,7 +2,7 @@
 
 Headless, pure-Rust CLI for multimodal LLM agents—and parallel multi-agent `/swarm` sessions—to inspect, diagnose, and surgically edit binary and multi-label 3D medical volumes.
 
-See [AGENT.md](AGENT.md) for the complete LLM operating manual, recipes, and `/swarm` playbooks.
+See [AGENTS.md](AGENTS.md) for the complete LLM operating manual, recipes, and `/swarm` playbooks.
 
 ## Highlights
 
