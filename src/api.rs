@@ -2427,6 +2427,7 @@ pub fn sculpt(
     ws: &Workspace,
     branch: &str,
     selection_name: Option<&str>,
+    explicit_box: Option<VoxelBox>,
     label_spec: Option<&str>,
     prims: &[SculptPrim],
     mut opts: EditOptions,
@@ -2438,7 +2439,22 @@ pub fn sculpt(
         .map(|s| load_selection(ws, branch, s))
         .transpose()?;
     let sel_box = sel.as_ref().and_then(|s| s.meta.bbox);
-    let bb = batch_bbox(prims, sel_box, man.geometry.dimensions)?;
+    let fallback_box = match (sel_box, explicit_box) {
+        (Some(sb), Some(eb)) => sb.intersect(eb),
+        (Some(sb), None) => Some(sb),
+        (None, Some(eb)) => Some(eb),
+        (None, None) => None,
+    };
+    let mut bb = batch_bbox(prims, fallback_box, man.geometry.dimensions)?;
+    if let Some(eb) = explicit_box {
+        bb = bb.intersect(eb).ok_or_else(|| {
+            MaskctlError::rejected(
+                "no_change",
+                "sculpt primitives do not intersect --box; nothing modified",
+                json!({}),
+            )
+        })?;
+    }
     let old_roi = man.load_roi(&ws.objects_dir(), bb)?;
     let mut new_roi = old_roi.clone();
     let active_mask = sel.as_ref().map(|s| s.to_mask(bb));

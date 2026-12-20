@@ -47,6 +47,9 @@ pub enum SculptPrim {
         action: SculptAction,
         points: Vec<[f64; 3]>,
         radius: f64,
+        /// Optional per-point radii along `points` for tapered capsules/cones (overrides `radius`).
+        #[serde(default)]
+        radii: Option<Vec<f64>>,
         #[serde(default)]
         label: Option<u16>,
     },
@@ -160,9 +163,18 @@ pub fn batch_bbox(
             SculptPrim::Box { min, max, .. } => {
                 expand(&mut out, VoxelBox::new(*min, *max)?);
             }
-            SculptPrim::Capsule { points, radius, .. } => {
-                for pt in points {
-                    expand(&mut out, pt_box(*pt, [*radius + 1.0; 3]));
+            SculptPrim::Capsule {
+                points,
+                radius,
+                radii,
+                ..
+            } => {
+                for (idx, pt) in points.iter().enumerate() {
+                    let r = radii
+                        .as_ref()
+                        .and_then(|rs| rs.get(idx).copied())
+                        .unwrap_or(*radius);
+                    expand(&mut out, pt_box(*pt, [r + 1.0; 3]));
                 }
             }
             SculptPrim::Chisel {
@@ -336,19 +348,37 @@ pub fn apply_sculpt_batch(
                 action,
                 points,
                 radius,
+                radii,
                 label,
             } => {
                 if points.is_empty() {
                     continue;
                 }
                 let lbl = label.unwrap_or(default_label);
-                let r2 = radius * radius;
-                let segs: Vec<(DVec3, DVec3)> = if points.len() == 1 {
-                    vec![(DVec3::from_array(points[0]), DVec3::from_array(points[0]))]
+                let pt_r = |idx: usize| -> f64 {
+                    radii
+                        .as_ref()
+                        .and_then(|rs| rs.get(idx).copied())
+                        .unwrap_or(*radius)
+                };
+                let segs: Vec<(DVec3, DVec3, f64, f64)> = if points.len() == 1 {
+                    let r0 = pt_r(0);
+                    vec![(
+                        DVec3::from_array(points[0]),
+                        DVec3::from_array(points[0]),
+                        r0,
+                        r0,
+                    )]
                 } else {
-                    points
-                        .windows(2)
-                        .map(|w| (DVec3::from_array(w[0]), DVec3::from_array(w[1])))
+                    (0..points.len() - 1)
+                        .map(|k| {
+                            (
+                                DVec3::from_array(points[k]),
+                                DVec3::from_array(points[k + 1]),
+                                pt_r(k),
+                                pt_r(k + 1),
+                            )
+                        })
                         .collect()
                 };
                 for z in 0..sz[2] {
@@ -358,7 +388,18 @@ pub fn apply_sculpt_batch(
                         for x in 0..sz[0] {
                             let gx = f64::from(bb.min[0] + x as u32);
                             let p = DVec3::new(gx, gy, gz);
-                            let hit = segs.iter().any(|&(a, b)| dist_sq_segment(p, a, b) <= r2);
+                            let hit = segs.iter().any(|&(a, b, r0, r1)| {
+                                let ab = b - a;
+                                let l2 = ab.length_squared();
+                                let t = if l2 < 1e-12 {
+                                    0.0
+                                } else {
+                                    ((p - a).dot(ab) / l2).clamp(0.0, 1.0)
+                                };
+                                let r = r0 + t * (r1 - r0);
+                                let q = a + ab * t;
+                                (p - q).length_squared() <= r * r
+                            });
                             if hit {
                                 let i = roi.idx(x, y, z);
                                 apply_voxel(roi, i, *action, lbl, policy);
@@ -563,14 +604,4 @@ pub fn apply_sculpt_batch(
         }
     }
     Ok(applied)
-}
-
-fn dist_sq_segment(p: DVec3, a: DVec3, b: DVec3) -> f64 {
-    let ab = b - a;
-    let l2 = ab.length_squared();
-    if l2 < 1e-12 {
-        return (p - a).length_squared();
-    }
-    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
-    (p - (a + ab * t)).length_squared()
 }

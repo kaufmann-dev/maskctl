@@ -1881,6 +1881,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                     action: act,
                     points: vec![[v[0], v[1], v[2]], [v[3], v[4], v[5]]],
                     radius: v[6],
+                    radii: None,
                     label: None,
                 }]
             } else if let Some(v) = chisel {
@@ -1902,6 +1903,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 &ws,
                 &branch,
                 edit.selection.as_deref(),
+                edit.to_box()?,
                 edit.label.as_deref(),
                 &prims,
                 opts,
