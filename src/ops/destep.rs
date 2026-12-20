@@ -181,13 +181,14 @@ pub fn destep_sdf(
                     }
                     let mut delta = (faired[i] - phi_orig[i]) * w;
                     delta = delta.clamp(-max_shift, max_shift);
-                    // Prevent eroding away thin bone walls (positive delta pushes surface inward).
+                    // Strictly prevent eroding walls at or below `min_thickness_mm`, ramping smoothly
+                    // over a 0.8 mm cushion above the threshold so thin plates never perforate.
                     if delta > 0.0
                         && let Some(ref th) = thick
                         && fg_orig[i]
-                        && th[i] < params.min_thickness_mm
+                        && th[i] < params.min_thickness_mm + 0.8
                     {
-                        let keep = (th[i] / params.min_thickness_mm).clamp(0.0, 1.0);
+                        let keep = ((th[i] - params.min_thickness_mm) / 0.8).clamp(0.0, 1.0);
                         delta *= keep * keep;
                     }
                     slice_out[x + nx * y] = phi_orig[i] + delta;

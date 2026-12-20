@@ -117,9 +117,9 @@ pub fn smooth_sdf(
             if delta > 0.0
                 && let Some(ref th) = thick
                 && fg_orig[i]
-                && th[i] < params.min_thickness_mm
+                && th[i] < params.min_thickness_mm + 0.8
             {
-                let keep = (th[i] / params.min_thickness_mm).clamp(0.0, 1.0);
+                let keep = ((th[i] - params.min_thickness_mm) / 0.8).clamp(0.0, 1.0);
                 delta *= keep * keep;
             }
             p0 + delta

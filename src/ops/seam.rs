@@ -350,8 +350,8 @@ pub fn blend_seam_sdf(
                     {
                         let th =
                             local_thickness_at(fg_orig, phi_orig, dims, sp, x, y, z, thick_max_mm);
-                        if th < params.min_thickness_mm {
-                            let keep = (th / params.min_thickness_mm).clamp(0.0, 1.0);
+                        if th < params.min_thickness_mm + 0.8 {
+                            let keep = ((th - params.min_thickness_mm) / 0.8).clamp(0.0, 1.0);
                             delta *= keep * keep;
                         }
                     }
