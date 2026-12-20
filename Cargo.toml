@@ -1,0 +1,28 @@
+[package]
+name = "maskctl"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of medical labelmaps"
+authors = ["David Kaufmann <david@kaufmann.dev>"]
+
+[dependencies]
+blake3 = "1.8"
+clap = { version = "4.5", features = ["derive", "env"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+fs4 = "0.13"
+glam = "0.29"
+lz4_flex = "0.11"
+png = "0.17"
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tempfile = "3.19"
+thiserror = "2.0"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+
+[lints.rust]
+unsafe_code = "forbid"

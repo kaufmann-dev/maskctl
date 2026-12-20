@@ -1,0 +1,576 @@
+//! Precision geometric sculpting & carving primitives (`sphere`, `box`, `capsule`/`bridge`,
+//! `chisel` V-groove blade, `plane-cut`, `slab`, `flood-fill`, `voxels`).
+
+use std::collections::VecDeque;
+
+use glam::DVec3;
+use serde::{Deserialize, Serialize};
+
+use crate::error::{MaskctlError, Result};
+use crate::geometry::VoxelBox;
+use crate::ops::harness::WritePolicy;
+use crate::store::manifest::RoiVolume;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SculptAction {
+    Paint,
+    Erase,
+    Relabel,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum SculptPrim {
+    Sphere {
+        action: SculptAction,
+        center: [f64; 3],
+        radius: f64,
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    Ellipsoid {
+        action: SculptAction,
+        center: [f64; 3],
+        radii: [f64; 3],
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    Box {
+        action: SculptAction,
+        min: [u32; 3],
+        max: [u32; 3],
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    Capsule {
+        action: SculptAction,
+        points: Vec<[f64; 3]>,
+        radius: f64,
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    /// V-shaped wedge chisel swept along a 3D polyline: carves crisp interdental grooves & cusps!
+    Chisel {
+        #[serde(default = "default_erase")]
+        action: SculptAction,
+        points: Vec<[f64; 3]>,
+        /// Direction into the material that the V-blade cuts along.
+        normal: [f64; 3],
+        /// Depth of the V-groove in voxels.
+        depth: f64,
+        /// Opening angle of the V-groove in degrees (e.g. `45.0`).
+        #[serde(default = "default_angle")]
+        angle_deg: f64,
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    /// Thin planar slot/kerf cut (great for separating fused teeth or opposing jaws).
+    PlaneCut {
+        #[serde(default = "default_erase")]
+        action: SculptAction,
+        origin: [f64; 3],
+        normal: [f64; 3],
+        width: f64,
+        #[serde(default)]
+        bbox: Option<([u32; 3], [u32; 3])>,
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    /// Finite-thickness planar wall/slab (e.g. rebuilding a septum wall).
+    Slab {
+        #[serde(default = "default_paint")]
+        action: SculptAction,
+        origin: [f64; 3],
+        normal: [f64; 3],
+        thickness: f64,
+        bbox: ([u32; 3], [u32; 3]),
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    FloodFill {
+        action: SculptAction,
+        seed: [u32; 3],
+        #[serde(default)]
+        max_voxels: Option<usize>,
+        #[serde(default)]
+        label: Option<u16>,
+    },
+    Voxels {
+        action: SculptAction,
+        coords: Vec<[u32; 3]>,
+        #[serde(default)]
+        label: Option<u16>,
+    },
+}
+
+fn default_erase() -> SculptAction {
+    SculptAction::Erase
+}
+fn default_paint() -> SculptAction {
+    SculptAction::Paint
+}
+fn default_angle() -> f64 {
+    45.0
+}
+
+/// Compute tight bounding box covering all primitives in a sculpt batch (clamped to `dims`).
+pub fn batch_bbox(
+    prims: &[SculptPrim],
+    fallback: Option<VoxelBox>,
+    dims: [u32; 3],
+) -> Result<VoxelBox> {
+    let mut out: Option<VoxelBox> = None;
+    let expand = |cur: &mut Option<VoxelBox>, bb: VoxelBox| {
+        if let Some(c) = bb.clamped(dims) {
+            *cur = Some(match *cur {
+                None => c,
+                Some(prev) => prev.union(c),
+            });
+        }
+    };
+    let pt_box = |c: [f64; 3], r: [f64; 3]| -> VoxelBox {
+        let lo = [
+            (c[0] - r[0]).floor().max(0.0) as u32,
+            (c[1] - r[1]).floor().max(0.0) as u32,
+            (c[2] - r[2]).floor().max(0.0) as u32,
+        ];
+        let hi = [
+            (c[0] + r[0]).ceil().min((dims[0] - 1) as f64) as u32,
+            (c[1] + r[1]).ceil().min((dims[1] - 1) as f64) as u32,
+            (c[2] + r[2]).ceil().min((dims[2] - 1) as f64) as u32,
+        ];
+        VoxelBox {
+            min: [lo[0].min(hi[0]), lo[1].min(hi[1]), lo[2].min(hi[2])],
+            max: [lo[0].max(hi[0]), lo[1].max(hi[1]), lo[2].max(hi[2])],
+        }
+    };
+
+    for p in prims {
+        match p {
+            SculptPrim::Sphere { center, radius, .. } => {
+                expand(&mut out, pt_box(*center, [*radius + 1.0; 3]));
+            }
+            SculptPrim::Ellipsoid { center, radii, .. } => {
+                expand(
+                    &mut out,
+                    pt_box(*center, [radii[0] + 1.0, radii[1] + 1.0, radii[2] + 1.0]),
+                );
+            }
+            SculptPrim::Box { min, max, .. } => {
+                expand(&mut out, VoxelBox::new(*min, *max)?);
+            }
+            SculptPrim::Capsule { points, radius, .. } => {
+                for pt in points {
+                    expand(&mut out, pt_box(*pt, [*radius + 1.0; 3]));
+                }
+            }
+            SculptPrim::Chisel {
+                points,
+                depth,
+                angle_deg,
+                ..
+            } => {
+                let half_w = depth * (angle_deg.to_radians() * 0.5).tan().max(0.5);
+                let pad = depth.max(half_w) + 2.0;
+                for pt in points {
+                    expand(&mut out, pt_box(*pt, [pad; 3]));
+                }
+            }
+            SculptPrim::PlaneCut { bbox, .. } => {
+                if let Some((lo, hi)) = bbox {
+                    expand(&mut out, VoxelBox::new(*lo, *hi)?);
+                } else if let Some(fb) = fallback {
+                    expand(&mut out, fb);
+                } else {
+                    return Err(MaskctlError::usage(
+                        "plane-cut requires --selection or an explicit bbox in the JSON item",
+                    ));
+                }
+            }
+            SculptPrim::Slab { bbox, .. } => {
+                expand(&mut out, VoxelBox::new(bbox.0, bbox.1)?);
+            }
+            SculptPrim::FloodFill { seed, .. } => {
+                if let Some(fb) = fallback {
+                    expand(&mut out, fb);
+                } else {
+                    expand(&mut out, VoxelBox::new(*seed, *seed)?.padded(32, dims));
+                }
+            }
+            SculptPrim::Voxels { coords, .. } => {
+                for c in coords {
+                    expand(&mut out, VoxelBox { min: *c, max: *c });
+                }
+            }
+        }
+    }
+    out.ok_or_else(|| MaskctlError::usage("sculpt batch contains no valid primitives"))
+}
+
+/// Apply all primitives in order onto `roi`, honoring `active` mask and `WritePolicy`.
+pub fn apply_sculpt_batch(
+    roi: &mut RoiVolume,
+    active: Option<&[bool]>,
+    default_label: u16,
+    policy: &WritePolicy,
+    prims: &[SculptPrim],
+) -> Result<usize> {
+    let sz = roi.size();
+    let bb = roi.bbox;
+    let mut applied = 0usize;
+
+    let apply_voxel =
+        |roi: &mut RoiVolume, i: usize, action: SculptAction, lbl: u16, pol: &WritePolicy| {
+            if let Some(act) = active
+                && !act[i]
+            {
+                return;
+            }
+            let old = roi.data[i];
+            let allowed = match pol {
+                WritePolicy::TargetOnly => old == 0 || old == lbl,
+                WritePolicy::OverwriteLabels(ls) => old == 0 || old == lbl || ls.contains(&old),
+                WritePolicy::OverwriteAll => true,
+            };
+            if !allowed {
+                return;
+            }
+            match action {
+                SculptAction::Paint => roi.data[i] = lbl,
+                SculptAction::Erase => {
+                    if old == lbl
+                        || matches!(pol, WritePolicy::OverwriteAll)
+                        || matches!(pol, WritePolicy::OverwriteLabels(ls) if ls.contains(&old))
+                    {
+                        roi.data[i] = 0;
+                    }
+                }
+                SculptAction::Relabel => {
+                    if old != 0 {
+                        roi.data[i] = lbl;
+                    }
+                }
+            }
+        };
+
+    for prim in prims {
+        applied += 1;
+        match prim {
+            SculptPrim::Sphere {
+                action,
+                center,
+                radius,
+                label,
+            } => {
+                let lbl = label.unwrap_or(default_label);
+                let r2 = radius * radius;
+                for z in 0..sz[2] {
+                    let dz = f64::from(bb.min[2] + z as u32) - center[2];
+                    if dz * dz > r2 {
+                        continue;
+                    }
+                    for y in 0..sz[1] {
+                        let dy = f64::from(bb.min[1] + y as u32) - center[1];
+                        if dy * dy + dz * dz > r2 {
+                            continue;
+                        }
+                        for x in 0..sz[0] {
+                            let dx = f64::from(bb.min[0] + x as u32) - center[0];
+                            if dx * dx + dy * dy + dz * dz <= r2 {
+                                let i = roi.idx(x, y, z);
+                                apply_voxel(roi, i, *action, lbl, policy);
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::Ellipsoid {
+                action,
+                center,
+                radii,
+                label,
+            } => {
+                let lbl = label.unwrap_or(default_label);
+                let rx = radii[0].max(1e-4);
+                let ry = radii[1].max(1e-4);
+                let rz = radii[2].max(1e-4);
+                for z in 0..sz[2] {
+                    let dz = (f64::from(bb.min[2] + z as u32) - center[2]) / rz;
+                    for y in 0..sz[1] {
+                        let dy = (f64::from(bb.min[1] + y as u32) - center[1]) / ry;
+                        for x in 0..sz[0] {
+                            let dx = (f64::from(bb.min[0] + x as u32) - center[0]) / rx;
+                            if dx * dx + dy * dy + dz * dz <= 1.0 {
+                                let i = roi.idx(x, y, z);
+                                apply_voxel(roi, i, *action, lbl, policy);
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::Box {
+                action,
+                min,
+                max,
+                label,
+            } => {
+                let lbl = label.unwrap_or(default_label);
+                let bx = VoxelBox::new(*min, *max)?;
+                if let Some(inter) = bx.intersect(bb) {
+                    for gz in inter.min[2]..=inter.max[2] {
+                        for gy in inter.min[1]..=inter.max[1] {
+                            for gx in inter.min[0]..=inter.max[0] {
+                                let i = roi.idx(
+                                    (gx - bb.min[0]) as usize,
+                                    (gy - bb.min[1]) as usize,
+                                    (gz - bb.min[2]) as usize,
+                                );
+                                apply_voxel(roi, i, *action, lbl, policy);
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::Capsule {
+                action,
+                points,
+                radius,
+                label,
+            } => {
+                if points.is_empty() {
+                    continue;
+                }
+                let lbl = label.unwrap_or(default_label);
+                let r2 = radius * radius;
+                let segs: Vec<(DVec3, DVec3)> = if points.len() == 1 {
+                    vec![(DVec3::from_array(points[0]), DVec3::from_array(points[0]))]
+                } else {
+                    points
+                        .windows(2)
+                        .map(|w| (DVec3::from_array(w[0]), DVec3::from_array(w[1])))
+                        .collect()
+                };
+                for z in 0..sz[2] {
+                    let gz = f64::from(bb.min[2] + z as u32);
+                    for y in 0..sz[1] {
+                        let gy = f64::from(bb.min[1] + y as u32);
+                        for x in 0..sz[0] {
+                            let gx = f64::from(bb.min[0] + x as u32);
+                            let p = DVec3::new(gx, gy, gz);
+                            let hit = segs.iter().any(|&(a, b)| dist_sq_segment(p, a, b) <= r2);
+                            if hit {
+                                let i = roi.idx(x, y, z);
+                                apply_voxel(roi, i, *action, lbl, policy);
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::Chisel {
+                action,
+                points,
+                normal,
+                depth,
+                angle_deg,
+                label,
+            } => {
+                if points.len() < 2 {
+                    return Err(MaskctlError::usage(
+                        "chisel primitive needs at least 2 points along the groove polyline",
+                    ));
+                }
+                let lbl = label.unwrap_or(default_label);
+                let n = DVec3::from_array(*normal).normalize_or_zero();
+                if n.length_squared() < 0.5 {
+                    return Err(MaskctlError::usage("chisel normal must be nonzero"));
+                }
+                let tan_half = (angle_deg.clamp(5.0, 160.0).to_radians() * 0.5).tan();
+                let segs: Vec<(DVec3, DVec3)> = points
+                    .windows(2)
+                    .map(|w| (DVec3::from_array(w[0]), DVec3::from_array(w[1])))
+                    .collect();
+
+                for z in 0..sz[2] {
+                    let gz = f64::from(bb.min[2] + z as u32);
+                    for y in 0..sz[1] {
+                        let gy = f64::from(bb.min[1] + y as u32);
+                        for x in 0..sz[0] {
+                            let gx = f64::from(bb.min[0] + x as u32);
+                            let p = DVec3::new(gx, gy, gz);
+                            let inside = segs.iter().any(|&(a, b)| {
+                                let ab = b - a;
+                                let t = (p - a).dot(ab) / ab.length_squared().max(1e-12);
+                                if !(0.0..=1.0).contains(&t) {
+                                    return false;
+                                }
+                                let q = a + ab * t;
+                                let rel = p - q;
+                                // Distance along cut direction `n` (0 at surface edge -> depth at tip).
+                                let d_in = rel.dot(n);
+                                if d_in < -1.0 || d_in > *depth {
+                                    return false;
+                                }
+                                // Lateral distance perpendicular to both segment and cut direction.
+                                let side = (rel - n * d_in).length();
+                                let allowed_half_w =
+                                    ((*depth - d_in).max(0.0) * tan_half).max(0.45);
+                                side <= allowed_half_w
+                            });
+                            if inside {
+                                let i = roi.idx(x, y, z);
+                                apply_voxel(roi, i, *action, lbl, policy);
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::PlaneCut {
+                action,
+                origin,
+                normal,
+                width,
+                bbox,
+                label,
+            } => {
+                let lbl = label.unwrap_or(default_label);
+                let o = DVec3::from_array(*origin);
+                let n = DVec3::from_array(*normal).normalize_or_zero();
+                if n.length_squared() < 0.5 {
+                    return Err(MaskctlError::usage("plane-cut normal must be nonzero"));
+                }
+                let half_w = 0.5 * width.max(0.5);
+                let lim = bbox.map(|(a, b)| VoxelBox { min: a, max: b });
+                for z in 0..sz[2] {
+                    let gz = bb.min[2] + z as u32;
+                    for y in 0..sz[1] {
+                        let gy = bb.min[1] + y as u32;
+                        for x in 0..sz[0] {
+                            let gx = bb.min[0] + x as u32;
+                            if let Some(lb) = lim
+                                && !lb.contains([gx, gy, gz])
+                            {
+                                continue;
+                            }
+                            let p = DVec3::new(f64::from(gx), f64::from(gy), f64::from(gz));
+                            if (p - o).dot(n).abs() <= half_w {
+                                let i = roi.idx(x, y, z);
+                                apply_voxel(roi, i, *action, lbl, policy);
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::Slab {
+                action,
+                origin,
+                normal,
+                thickness,
+                bbox,
+                label,
+            } => {
+                let lbl = label.unwrap_or(default_label);
+                let o = DVec3::from_array(*origin);
+                let n = DVec3::from_array(*normal).normalize_or_zero();
+                let half_t = 0.5 * thickness.max(0.5);
+                let lim = VoxelBox::new(bbox.0, bbox.1)?;
+                if let Some(inter) = lim.intersect(bb) {
+                    for gz in inter.min[2]..=inter.max[2] {
+                        for gy in inter.min[1]..=inter.max[1] {
+                            for gx in inter.min[0]..=inter.max[0] {
+                                let p = DVec3::new(f64::from(gx), f64::from(gy), f64::from(gz));
+                                if (p - o).dot(n).abs() <= half_t {
+                                    let i = roi.idx(
+                                        (gx - bb.min[0]) as usize,
+                                        (gy - bb.min[1]) as usize,
+                                        (gz - bb.min[2]) as usize,
+                                    );
+                                    apply_voxel(roi, i, *action, lbl, policy);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::FloodFill {
+                action,
+                seed,
+                max_voxels,
+                label,
+            } => {
+                if !bb.contains(*seed) {
+                    continue;
+                }
+                let lbl = label.unwrap_or(default_label);
+                let sx = (seed[0] - bb.min[0]) as usize;
+                let sy = (seed[1] - bb.min[1]) as usize;
+                let sz0 = (seed[2] - bb.min[2]) as usize;
+                let seed_val = roi.get_local(sx, sy, sz0);
+                let cap = max_voxels.unwrap_or(500_000);
+                let mut visited = vec![false; roi.data.len()];
+                let mut q = VecDeque::new();
+                let start = roi.idx(sx, sy, sz0);
+                visited[start] = true;
+                q.push_back((sx, sy, sz0));
+                let mut filled = 0usize;
+                while let Some((x, y, z)) = q.pop_front() {
+                    if filled >= cap {
+                        break;
+                    }
+                    let i = roi.idx(x, y, z);
+                    apply_voxel(roi, i, *action, lbl, policy);
+                    filled += 1;
+                    for (nx1, ny1, nz1) in [
+                        (x.wrapping_sub(1), y, z),
+                        (x + 1, y, z),
+                        (x, y.wrapping_sub(1), z),
+                        (x, y + 1, z),
+                        (x, y, z.wrapping_sub(1)),
+                        (x, y, z + 1),
+                    ] {
+                        if nx1 < sz[0] && ny1 < sz[1] && nz1 < sz[2] {
+                            let ni = roi.idx(nx1, ny1, nz1);
+                            if !visited[ni] && roi.data[ni] == seed_val {
+                                if let Some(act) = active
+                                    && !act[ni]
+                                {
+                                    continue;
+                                }
+                                visited[ni] = true;
+                                q.push_back((nx1, ny1, nz1));
+                            }
+                        }
+                    }
+                }
+            }
+            SculptPrim::Voxels {
+                action,
+                coords,
+                label,
+            } => {
+                let lbl = label.unwrap_or(default_label);
+                for &c in coords {
+                    if bb.contains(c) {
+                        let i = roi.idx(
+                            (c[0] - bb.min[0]) as usize,
+                            (c[1] - bb.min[1]) as usize,
+                            (c[2] - bb.min[2]) as usize,
+                        );
+                        apply_voxel(roi, i, *action, lbl, policy);
+                    }
+                }
+            }
+        }
+    }
+    Ok(applied)
+}
+
+fn dist_sq_segment(p: DVec3, a: DVec3, b: DVec3) -> f64 {
+    let ab = b - a;
+    let l2 = ab.length_squared();
+    if l2 < 1e-12 {
+        return (p - a).length_squared();
+    }
+    let t = ((p - a).dot(ab) / l2).clamp(0.0, 1.0);
+    (p - (a + ab * t)).length_squared()
+}

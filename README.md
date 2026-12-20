@@ -1,0 +1,57 @@
+# maskctl
+
+Headless, pure-Rust CLI for multimodal LLM agents—and parallel multi-agent `/swarm` sessions—to inspect, diagnose, and surgically edit binary and multi-label 3D medical volumes.
+
+See [AGENT.md](AGENT.md) for the complete LLM operating manual, recipes, and `/swarm` playbooks.
+
+## Highlights
+
+- **Pure safe Rust (`unsafe_code = "forbid"`), zero GPU/OpenGL/VTK dependencies**: fast native startup (~5 ms), parallel `rayon` 3D volumetric math, and deterministic pure-CPU 2-level brick raycasting + annotated 2D slice filmstrips.
+- **Multi-label native**: reads and writes `.nii`, `.nii.gz` (preserving NIfTI affine and Caret XML `LabelTable`), `.nrrd` (raw/gzip), and `.mha` (raw/zlib), handing off surface mesh extraction to `medsurface labelmap extract`.
+- **Visual-first LLM fast loops**: every editing command supports `--preview`, parallel `--sweep param=v1,v2,v3` (one A/B/C/D comparison sheet + instant `commit-preview`), and inline `--verify` before/after sheets.
+- **Quantization-free SDF `pipeline` + sandboxed `exec` bridge**: chain multiple continuous `f32` SDF transforms with a single final quantization, or run any ad-hoc Python/NumPy script on a cropped padded ROI `.npy` (and optional `--with-sdf`) under full label protection, claim, anatomy-lock, and revision-history guarantees.
+- **First-class `/swarm` collaboration**: content-addressed `32³` LZ4+BLAKE3 chunk DAG, lock-free reads & compute, millisecond `flock`-serialized branch commits, spatial/label `claim` leases, O(changed-chunks) exact voxel 3-way `merge`, visual `--mode claims|branches` maps, and portable `.maskpatch` deltas.
+
+## Build & Install
+
+Requires Rust 1.85+ (edition 2024).
+
+```sh
+cargo build --release
+# Optional: install onto PATH
+cargo install --path .
+```
+
+## Quick Start
+
+```sh
+maskctl init fused_cranio_overlap_first.nii.gz --json
+maskctl info --json
+maskctl render --mode raking --view overview --json
+maskctl slice --ortho --grid --json
+
+# Parallel visual parameter sweep without modifying the branch
+maskctl select teeth --label teeth_upper --json
+maskctl sharpen -s teeth --sweep strength=0.8,1.5,2.2 --json
+maskctl commit-preview <preview_id> --verify --json
+
+# Export back to NIfTI (with preserved affine and Caret XML label table)
+maskctl export edited.nii.gz --json
+```
+
+Add `--json` to any command for a single-line JSON envelope (`{"ok":true,...}` or `{"ok":false,"error":{...}}`), and `--fields a,b.c` to return only selected keys.
+
+| Exit code | Meaning                                                                               |
+| --------- | ------------------------------------------------------------------------------------- |
+| `0`       | Success                                                                               |
+| `1`       | Operational error (missing workspace/branch/rev/selection, `branch_head_moved`)       |
+| `2`       | Usage or input format error                                                           |
+| `3`       | Rejected edit, claim/lock/connectivity violation, or merge conflict (nothing written) |
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test --release
+```

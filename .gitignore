@@ -1,0 +1,9 @@
+/target
+.maskwork/
+*.nii
+*.nii.gz
+*.nrrd
+*.mha
+*.npy
+*.maskpatch
+*.png

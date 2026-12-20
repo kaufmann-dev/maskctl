@@ -1,0 +1,2114 @@
+//! `clap` command-line front end with `--json`, `--fields`, swarm `-b`/`MASKCTL_BRANCH`,
+//! universal `--preview`/`--sweep`/`--verify`, and deterministic exit codes (`0/1/2/3`).
+
+use std::io::{self, Read};
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use serde_json::{Map, Value, json};
+
+use crate::api;
+use crate::codecs::ExportDtype;
+use crate::error::{EXIT_OK, MaskctlError, Result};
+use crate::geometry::VoxelBox;
+use crate::ops::cleanup::{CleanParams, MorphOp};
+use crate::ops::dejump::{DejumpMode, DejumpParams};
+use crate::ops::destep::DestepParams;
+use crate::ops::harness::{EditOptions, WritePolicy};
+use crate::ops::pipeline::PipelineStep;
+use crate::ops::sculpt::{SculptAction, SculptPrim};
+use crate::ops::sharpen::{SharpenMode, SharpenParams};
+use crate::ops::smooth::{SmoothMethod, SmoothParams};
+use crate::ops::straighten::{StraightenMode, StraightenParams, WarpHandle};
+use crate::render::raycast::RenderMode;
+use crate::selection::{SelectMode, SelectOp, SelectStep};
+use crate::store::workspace::{DEFAULT_WORKSPACE_DIR, Workspace};
+use crate::swarm::MergeStrategy;
+
+#[derive(Parser)]
+#[command(
+    name = "maskctl",
+    version,
+    about = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of medical labelmaps"
+)]
+pub struct Cli {
+    /// Workspace directory (default: .maskwork)
+    #[arg(short = 'w', long, env = "MASKCTL_WORKSPACE", default_value = DEFAULT_WORKSPACE_DIR, global = true)]
+    pub workspace: PathBuf,
+
+    /// Branch name for swarm isolation (default: refs/HEAD, initially main)
+    #[arg(short = 'b', long, env = "MASKCTL_BRANCH", global = true)]
+    pub branch: Option<String>,
+
+    /// Emit compact JSON envelope on stdout
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Print only these comma-separated dotted result keys (e.g. items.selection,items.next)
+    #[arg(long, global = true)]
+    pub fields: Option<String>,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct CommonEditArgs {
+    /// Target selection name
+    #[arg(short = 's', long)]
+    pub selection: Option<String>,
+
+    /// Explicit voxel box: X0 Y0 Z0 X1 Y1 Z1
+    #[arg(long, num_args = 6, value_names = ["X0", "Y0", "Z0", "X1", "Y1", "Z1"])]
+    pub r#box: Option<Vec<u32>>,
+
+    /// Target label ID or name (inferred from selection if omitted)
+    #[arg(short = 'l', long)]
+    pub label: Option<String>,
+
+    /// Dry-run without committing: saves a preview candidate and renders original | preview | diff
+    #[arg(long)]
+    pub preview: bool,
+
+    /// Automatically render a tight before/after comparison PNG alongside the commit
+    #[arg(long)]
+    pub verify: bool,
+
+    /// Allow overwriting these comma-separated labels in addition to background/target
+    #[arg(long)]
+    pub overwrite_labels: Option<String>,
+
+    /// Allow overwriting any label inside the active mask
+    #[arg(long)]
+    pub overwrite_all: bool,
+
+    /// Reject if the edit splits the target label into more connected components inside the ROI
+    #[arg(long)]
+    pub preserve_connectivity: bool,
+
+    /// Reject if the edit thins any foreground wall below this thickness (mm)
+    #[arg(long)]
+    pub guard_min_thickness_mm: Option<f64>,
+
+    /// Use a 2D slice along AXIS (x|y|z|sagittal|coronal|axial) for preview/sweep/verify sheets
+    #[arg(long)]
+    pub preview_slice: Option<String>,
+}
+
+impl CommonEditArgs {
+    fn to_box(&self) -> Result<Option<VoxelBox>> {
+        match &self.r#box {
+            None => Ok(None),
+            Some(v) => Ok(Some(VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]])?)),
+        }
+    }
+
+    fn to_options(
+        &self,
+        ws: &Workspace,
+        rev_geom: Option<&crate::geometry::VolumeGeometry>,
+    ) -> Result<EditOptions> {
+        let write_policy = if self.overwrite_all {
+            WritePolicy::OverwriteAll
+        } else if let Some(ref spec) = self.overwrite_labels {
+            WritePolicy::OverwriteLabels(ws.resolve_label_list(spec)?)
+        } else {
+            WritePolicy::TargetOnly
+        };
+        let preview_slice_axis = match (&self.preview_slice, rev_geom) {
+            (Some(ax), Some(g)) => Some(g.resolve_axis(ax)?),
+            (Some(ax), None) => Some(match ax.to_ascii_lowercase().as_str() {
+                "x" | "sagittal" => 0,
+                "y" | "coronal" => 1,
+                _ => 2,
+            }),
+            _ => None,
+        };
+        Ok(EditOptions {
+            preview: self.preview,
+            verify: self.verify,
+            write_policy,
+            preserve_connectivity: self.preserve_connectivity,
+            min_thickness_guard_mm: self.guard_min_thickness_mm,
+            verify_mode: RenderMode::Smooth,
+            preview_slice_axis,
+            render_only_labels: None,
+            allow_no_change: false,
+        })
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ExportDtypeArg {
+    Auto,
+    U8,
+    U16,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum MergeStrategyArg {
+    Fail,
+    Ours,
+    Theirs,
+    Union,
+    LabelPriority,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum RenderModeArg {
+    Smooth,
+    Raking,
+    Voxel,
+    Labels,
+    Selection,
+    Diff,
+    Jumps,
+    Thickness,
+    Leak,
+    Claims,
+    Branches,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SelectModeArg {
+    Replace,
+    Add,
+    Subtract,
+    Intersect,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum DejumpModeArg {
+    SdfRamp,
+    StrictRamp,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SmoothMethodArg {
+    Taubin,
+    Gaussian,
+    MeanCurvature,
+    Median,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SharpenModeArg {
+    Unsharp,
+    Crevices,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum StraightenModeArg {
+    Shift,
+    Rebuild,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum MorphOpArg {
+    Dilate,
+    Erode,
+    Open,
+    Close,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub enum SculptActionArg {
+    Paint,
+    Erase,
+    Relabel,
+}
+
+#[derive(Subcommand)]
+pub enum Commands {
+    /// Import a NIfTI (.nii/.nii.gz), NRRD (.nrrd), or MetaImage (.mha) labelmap as revision 0
+    Init {
+        input: PathBuf,
+        /// Optional JSON file mapping positive integer label IDs to names
+        #[arg(long)]
+        label_names: Option<PathBuf>,
+        /// Replace an existing workspace
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Dimensions, spacing, orientation, and per-label counts/volumes/bboxes
+    Info {
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+
+    /// Swarm-aware workspace status: branch, HEAD, lock, active claims, and dirty-chunk overlaps
+    Status,
+
+    /// Revision history on the current branch (or --all revisions across all branches)
+    Log {
+        #[arg(long)]
+        all: bool,
+    },
+
+    /// Move current branch head to its parent revision
+    Undo,
+
+    /// Re-apply the most recently undone revision on the current branch
+    Redo,
+
+    /// Point current branch head at any revision
+    Checkout { rev: u64 },
+
+    /// Compare two revisions (voxel deltas, Dice/IoU, max/p95 surface shift in mm)
+    Diff {
+        rev_a: u64,
+        rev_b: u64,
+        #[arg(short = 'l', long)]
+        label: Option<String>,
+    },
+
+    /// Atomically export a revision to .nii, .nii.gz (with Caret XML), .nrrd, or .mha
+    Export {
+        output: PathBuf,
+        #[arg(long)]
+        rev: Option<u64>,
+        #[arg(long, value_enum, default_value_t = ExportDtypeArg::Auto)]
+        dtype: ExportDtypeArg,
+        #[arg(long)]
+        strip_metadata: bool,
+    },
+
+    /// Manage worker branches for parallel /swarm editing
+    Branch {
+        #[command(subcommand)]
+        action: BranchCmd,
+    },
+
+    /// Manage spatial and label claims (leases) for non-overlapping /swarm workers
+    Claim {
+        #[command(subcommand)]
+        action: ClaimCmd,
+    },
+
+    /// Exact O(changed-chunks) voxel-level 3-way merge of a worker branch
+    Merge {
+        source: String,
+        #[arg(long, default_value = "main")]
+        into: String,
+        #[arg(long, value_enum, default_value_t = MergeStrategyArg::Fail)]
+        strategy: MergeStrategyArg,
+        #[arg(long)]
+        dry_run: bool,
+    },
+
+    /// Export or apply portable LZ4 sparse delta `.maskpatch` files across isolated swarm workspaces
+    Patch {
+        #[command(subcommand)]
+        action: PatchCmd,
+    },
+
+    /// Headless pure-CPU 3D raycast renders (11 modes) + pickable sidecar JSON
+    Render {
+        #[arg(long, value_enum, default_value_t = RenderModeArg::Smooth)]
+        mode: RenderModeArg,
+        /// overview (6 anatomical views) | orbit (3x3) | view (single)
+        #[arg(long, default_value = "overview")]
+        view: String,
+        #[arg(short = 's', long)]
+        selection: Option<String>,
+        #[arg(long, num_args = 3, allow_hyphen_values = true)]
+        target: Option<Vec<f64>>,
+        #[arg(long, num_args = 3, allow_hyphen_values = true)]
+        world_target: Option<Vec<f64>>,
+        #[arg(long, allow_hyphen_values = true)]
+        azimuth: Option<f64>,
+        #[arg(long, allow_hyphen_values = true)]
+        elevation: Option<f64>,
+        #[arg(long)]
+        radius: Option<f64>,
+        #[arg(long, default_value_t = 384)]
+        size: u32,
+        /// Render only these comma-separated label IDs/names
+        #[arg(long)]
+        labels: Option<String>,
+        /// Hide these comma-separated label IDs/names
+        #[arg(long)]
+        hide: Option<String>,
+        /// Render these comma-separated labels semi-transparently
+        #[arg(long)]
+        ghost: Option<String>,
+        /// Spherical cutaway radius (mm) around target
+        #[arg(long)]
+        clip: Option<f64>,
+        /// Box cutaway in voxel coords: X0 Y0 Z0 X1 Y1 Z1
+        #[arg(long, num_args = 6)]
+        clip_box: Option<Vec<u32>>,
+        /// Half-space cutaway: AXIS POS (+|-) e.g. `--cut-plane x 307 +`
+        #[arg(long, num_args = 3, allow_hyphen_values = true)]
+        cut_plane: Option<Vec<String>>,
+        /// Show REV side-by-side (left) with current revision (right)
+        #[arg(long)]
+        compare: Option<u64>,
+        /// Reference revision for --mode diff
+        #[arg(long)]
+        against: Option<u64>,
+        /// Automatically pick an unobstructed view seeing the target/selection
+        #[arg(long)]
+        auto: bool,
+        #[arg(long)]
+        perspective: bool,
+        #[arg(long)]
+        ticks: bool,
+        #[arg(long)]
+        rev: Option<u64>,
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+    },
+
+    /// Self-describing 2D slice, multi-slice filmstrip, tri-planar --ortho, or --ascii view
+    Slice {
+        /// x|y|z|sagittal|coronal|axial
+        #[arg(long)]
+        axis: Option<String>,
+        #[arg(long)]
+        at: Option<u32>,
+        #[arg(long, allow_hyphen_values = true)]
+        at_mm: Option<f64>,
+        /// Multi-slice range: LO HI
+        #[arg(long, num_args = 2)]
+        range: Option<Vec<u32>>,
+        #[arg(long)]
+        step: Option<u32>,
+        /// Number of slices across --range or selection (e.g. 9 for a 3x3 filmstrip)
+        #[arg(long)]
+        count: Option<usize>,
+        /// Tri-planar Axial + Coronal + Sagittal view with crosshairs
+        #[arg(long)]
+        ortho: bool,
+        /// Crosshair center X Y Z for --ortho
+        #[arg(long, num_args = 3)]
+        at_xyz: Option<Vec<u32>>,
+        #[arg(short = 's', long)]
+        selection: Option<String>,
+        #[arg(long, num_args = 6)]
+        r#box: Option<Vec<u32>>,
+        #[arg(long)]
+        labels: Option<String>,
+        #[arg(long)]
+        hide: Option<String>,
+        #[arg(long, default_value_t = 384)]
+        size: u32,
+        /// Draw voxel gridlines when zoomed in
+        #[arg(long)]
+        grid: bool,
+        /// Tint slice-1 (cyan) and slice+1 (magenta) boundaries to expose >1 voxel jumps
+        #[arg(long)]
+        ghost_adjacent: bool,
+        /// Highlight voxels jumping >1 voxel between adjacent slices in bright red
+        #[arg(long)]
+        overlay_jumps: bool,
+        /// Show diff (green=added, red=removed, amber=relabeled) against REV
+        #[arg(long)]
+        against: Option<u64>,
+        /// Emit compact ASCII character grid directly on stdout (crops <= 120x120)
+        #[arg(long)]
+        ascii: bool,
+        #[arg(long)]
+        rev: Option<u64>,
+        #[arg(short = 'o', long)]
+        output: Option<PathBuf>,
+    },
+
+    /// Map image pixels U V [U V ...] from any render or slice sidecar back to exact voxel/mm coords
+    Pick {
+        meta: PathBuf,
+        #[arg(required = true)]
+        coords: Vec<f64>,
+    },
+
+    /// Print exact 1D boundary height curve and adjacent step deltas (zero-image jump check)
+    Profile {
+        /// Height axis to measure (x|y|z)
+        #[arg(long)]
+        axis: String,
+        /// Axis to traverse along (x|y|z)
+        #[arg(long)]
+        along: String,
+        /// Fixed index on the third axis
+        #[arg(long)]
+        at: u32,
+        #[arg(long, num_args = 2)]
+        range: Option<Vec<u32>>,
+        /// Measure min or max surface edge
+        #[arg(long, default_value = "max")]
+        side: String,
+        #[arg(short = 'l', long)]
+        label: Option<String>,
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+
+    /// Inspect counts, bbox, centroid, and label breakdown of a named selection
+    Query {
+        name: String,
+        #[arg(long)]
+        voxels: bool,
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+
+    /// Create or update a named voxel selection (branch-local unless --shared or `region.*`)
+    Select {
+        name: String,
+        #[arg(long, num_args = 6)]
+        r#box: Option<Vec<u32>>,
+        #[arg(long, num_args = 6, allow_hyphen_values = true)]
+        world_box: Option<Vec<f64>>,
+        #[arg(long, num_args = 4, allow_hyphen_values = true)]
+        sphere: Option<Vec<f64>>,
+        #[arg(long, num_args = 4, allow_hyphen_values = true)]
+        world_sphere: Option<Vec<f64>>,
+        /// Slab along AXIS LO HI (e.g. `--slab z 350 552`)
+        #[arg(long, num_args = 3)]
+        slab: Option<Vec<String>>,
+        /// Halfspace: OX OY OZ NX NY NZ
+        #[arg(long, num_args = 6, allow_hyphen_values = true)]
+        halfspace: Option<Vec<f64>>,
+        /// Comma-separated label IDs/names
+        #[arg(short = 'l', long)]
+        label: Option<String>,
+        /// Connected component containing seed voxel X Y Z
+        #[arg(long, num_args = 3)]
+        component: Option<Vec<u32>>,
+        /// Contact band between two labels: LABEL_A LABEL_B RADIUS_VOX
+        #[arg(long, num_args = 3)]
+        contact: Option<Vec<String>>,
+        /// Copy from another selection
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        rerun: bool,
+        #[arg(long, value_enum, default_value_t = SelectModeArg::Replace)]
+        mode: SelectModeArg,
+        /// Keep only surface voxels within DEPTH voxels of a label boundary
+        #[arg(long)]
+        surface: Option<u32>,
+        /// Keep only walls thinner than MAX_MM (e.g. `--thin 3.2` for the nasal septum)
+        #[arg(long)]
+        thin: Option<f64>,
+        /// Keep only surface voxels whose outward normal is within DEG of NX NY NZ
+        #[arg(long, num_args = 4, allow_hyphen_values = true)]
+        facing: Option<Vec<f64>>,
+        #[arg(long, default_value_t = 0)]
+        dilate: u32,
+        #[arg(long, default_value_t = 0)]
+        erode: u32,
+        /// Store in shared selections (visible to all swarm branches)
+        #[arg(long)]
+        shared: bool,
+    },
+
+    /// List named selections on this branch and in shared regions
+    Selections,
+
+    /// Unified diagnostics: omit KIND for full cached QA report (with optional --out qa/),
+    /// or pass jumps | stairsteps | islands | cavities | thin | spikes | contacts | symmetry | asymmetry
+    Scan {
+        kind: Option<String>,
+        #[arg(long)]
+        within: Option<String>,
+        #[arg(long, num_args = 6)]
+        r#box: Option<Vec<u32>>,
+        #[arg(short = 'l', long)]
+        labels: Option<String>,
+        /// jumps: auto|x|y|z (default auto); stairsteps: x|y|z (default z)
+        #[arg(long)]
+        axis: Option<String>,
+        #[arg(long, default_value_t = 1.5)]
+        min_jump: f32,
+        #[arg(long, default_value_t = 6.5)]
+        max_jump: f32,
+        #[arg(long, default_value_t = 3)]
+        min_run: usize,
+        #[arg(long, default_value_t = 2.0)]
+        min_mm: f64,
+        #[arg(long)]
+        min_voxels: Option<u64>,
+        #[arg(long, default_value_t = 10)]
+        limit: usize,
+        #[arg(long)]
+        reference: Option<u64>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+
+    /// Show, set, or clear the workspace anatomy lock (max surface deviation + protected labels/selections)
+    Lock {
+        #[arg(long)]
+        max_deviation_mm: Option<f64>,
+        #[arg(long)]
+        reference: Option<u64>,
+        #[arg(long = "protect-label")]
+        protect_labels: Vec<String>,
+        #[arg(long = "protect-selection")]
+        protect_selections: Vec<String>,
+        #[arg(long)]
+        off: bool,
+    },
+
+    /// Craniometric landmarks (set, list, rm, measure, 3D Slicer .mrk.json export)
+    Landmark {
+        #[command(subcommand)]
+        action: LandmarkCmd,
+    },
+
+    /// Remove CT stair-step terraces using feature-preserving, thickness-safe anisotropic SDF fairing
+    Destep {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long, default_value = "z")]
+        axis: String,
+        #[arg(long, default_value_t = 2.0)]
+        sigma_axis: f32,
+        #[arg(long, default_value_t = 0.75)]
+        sigma_ortho: f32,
+        #[arg(long, default_value_t = 2)]
+        iterations: usize,
+        #[arg(long, default_value_t = 1.0)]
+        max_shift_mm: f32,
+        #[arg(long)]
+        no_protect_features: bool,
+        #[arg(long, default_value_t = 0.45)]
+        curvature_limit: f32,
+        #[arg(long, default_value_t = 1.4)]
+        min_thickness_mm: f32,
+        #[arg(long, default_value_t = 4.0)]
+        feather_vox: f32,
+        /// Linear band ramp: AXIS FROZEN_VOX FULL_VOX
+        #[arg(long, num_args = 3)]
+        band: Option<Vec<String>>,
+        /// Parallel visual sweep, e.g. `--sweep sigma_axis=1.5,2.5,3.5`
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Fix >1 voxel contour jumps via localized SDF ramping and optional strict Lipschitz-1 beveling
+    Dejump {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        /// auto (surface-normal-aware) | x | y | z
+        #[arg(long, default_value = "auto")]
+        axis: String,
+        #[arg(long, default_value_t = 1)]
+        max_step: u32,
+        #[arg(long, default_value_t = 6.5)]
+        max_fixable_jump: f32,
+        #[arg(long, default_value_t = 1.2)]
+        max_shift_mm: f32,
+        #[arg(long, default_value_t = 4)]
+        passes: usize,
+        #[arg(long, default_value_t = 2.5)]
+        window_vox: f32,
+        #[arg(long, default_value_t = 1.0)]
+        min_thickness_mm: f32,
+        #[arg(long, default_value_t = 3.0)]
+        feather_vox: f32,
+        #[arg(long, value_enum, default_value_t = DejumpModeArg::SdfRamp)]
+        mode: DejumpModeArg,
+        /// Parallel visual sweep, e.g. `--sweep max_shift=0.8,1.2,1.8`
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Volume-preserving SDF smoothing (taubin, gaussian, mean-curvature, median)
+    Smooth {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long, value_enum, default_value_t = SmoothMethodArg::Taubin)]
+        method: SmoothMethodArg,
+        #[arg(long, default_value_t = 0.8)]
+        sigma_mm: f32,
+        #[arg(long, default_value_t = 3)]
+        iterations: usize,
+        #[arg(long, default_value_t = 1.0)]
+        max_shift_mm: f32,
+        #[arg(long, default_value_t = 1.0)]
+        min_thickness_mm: f32,
+        #[arg(long, default_value_t = 3.0)]
+        feather_vox: f32,
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Sharpen cusps, ridges, and interdental grooves via SDF unsharp masking or crevice deepening
+    Sharpen {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long, value_enum, default_value_t = SharpenModeArg::Unsharp)]
+        mode: SharpenModeArg,
+        #[arg(long, default_value_t = 1.2)]
+        radius_mm: f32,
+        #[arg(long, default_value_t = 1.4)]
+        strength: f32,
+        #[arg(long, default_value_t = 1.4)]
+        crevice_boost: f32,
+        #[arg(long, default_value_t = 1.0)]
+        ridge_boost: f32,
+        #[arg(long, default_value_t = 0.8)]
+        max_shift_mm: f32,
+        #[arg(long, default_value_t = 0.8)]
+        min_thickness_mm: f32,
+        #[arg(long, default_value_t = 2.0)]
+        feather_vox: f32,
+        /// Parallel visual sweep, e.g. `--sweep strength=0.8,1.5,2.2`
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Straighten thin curved walls (e.g. nasal septum) onto a target plane while preserving thickness & attachments
+    Straighten {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long, value_enum, default_value_t = StraightenModeArg::Shift)]
+        mode: StraightenModeArg,
+        #[arg(long, default_value_t = 1.0)]
+        strength: f32,
+        #[arg(long, default_value_t = 2.0)]
+        feather_mm: f32,
+        #[arg(long, default_value_t = 1.2)]
+        thickness_mm: f32,
+        #[arg(long, default_value_t = 6.0)]
+        search_band_mm: f32,
+        /// Exact axis-aligned plane: AXIS COORD (e.g. `--axis-plane x 307`)
+        #[arg(long, num_args = 2)]
+        axis_plane: Option<Vec<String>>,
+        /// Custom plane origin + normal: OX OY OZ NX NY NZ
+        #[arg(long, num_args = 6, allow_hyphen_values = true)]
+        plane: Option<Vec<f64>>,
+        /// Plane through 3 anchor points: X1 Y1 Z1 X2 Y2 Z2 X3 Y3 Z3
+        #[arg(long, num_args = 9, allow_hyphen_values = true)]
+        plane_points: Option<Vec<f64>>,
+        /// Align to the whole-volume bilateral mid-sagittal symmetry plane
+        #[arg(long)]
+        symmetry_plane: bool,
+        /// Parallel visual sweep, e.g. `--sweep strength=0.6,0.85,1.0`
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Smooth Wendland RBF control-point warp (JSON handles) or bilateral symmetry mirror
+    Warp {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(short = 'f', long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long)]
+        mirror_symmetry: bool,
+        /// Which side to copy from when --mirror-symmetry is set: pos | neg
+        #[arg(long, default_value = "pos")]
+        copy_side: String,
+        #[arg(long, default_value_t = 2.0)]
+        blend_vox: f64,
+    },
+
+    /// Precision geometric sculpting & carving (JSON batch or direct --sphere/--bridge/--chisel)
+    Sculpt {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(short = 'f', long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+        #[arg(long, value_enum, default_value_t = SculptActionArg::Erase)]
+        action: SculptActionArg,
+        /// Single sphere: CX CY CZ R
+        #[arg(long, num_args = 4, allow_hyphen_values = true)]
+        sphere: Option<Vec<f64>>,
+        /// Single capsule/bridge: X0 Y0 Z0 X1 Y1 Z1 R
+        #[arg(long, num_args = 7, allow_hyphen_values = true)]
+        bridge: Option<Vec<f64>>,
+        /// Single V-groove chisel: X0 Y0 Z0 X1 Y1 Z1 NX NY NZ DEPTH ANGLE_DEG
+        #[arg(long, num_args = 11, allow_hyphen_values = true)]
+        chisel: Option<Vec<f64>>,
+    },
+
+    /// Unified topological cleanup: drop islands, fill enclosed cavities, despeckle spurs, fix pinches
+    Clean {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long)]
+        drop_islands: bool,
+        #[arg(long)]
+        min_voxels: Option<u64>,
+        #[arg(long)]
+        min_mm3: Option<f64>,
+        #[arg(long)]
+        keep_largest: Option<usize>,
+        #[arg(long)]
+        fill_cavities: bool,
+        #[arg(long)]
+        max_cavity_voxels: Option<u64>,
+        #[arg(long, default_value_t = 0)]
+        despeckle: usize,
+        #[arg(long)]
+        fix_pinches: bool,
+    },
+
+    /// Exact 3D Euclidean morphology (dilate, erode, open, close) via separable EDT
+    Morph {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long, value_enum)]
+        op: MorphOpArg,
+        #[arg(long)]
+        radius_mm: Option<f32>,
+        #[arg(long)]
+        radius_vox: Option<f32>,
+        #[arg(long)]
+        sweep: Option<String>,
+    },
+
+    /// Multi-label table CRUD and seeded geodesic separation
+    Labels {
+        #[command(subcommand)]
+        action: LabelsCmd,
+    },
+
+    /// Smooth multi-label SDF resampling to a new isotropic spacing (mm)
+    Resample {
+        #[arg(long)]
+        spacing_mm: f64,
+        #[arg(long)]
+        preview: bool,
+    },
+
+    /// Quantization-free multi-step continuous SDF pipeline (JSON array of steps)
+    Pipeline {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long)]
+        steps: Option<String>,
+        #[arg(short = 'f', long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        stdin: bool,
+    },
+
+    /// Run any custom command/script (e.g. python3) on a cropped padded ROI `.npy` (and optional `--with-sdf`)
+    Exec {
+        #[command(flatten)]
+        edit: CommonEditArgs,
+        #[arg(long, default_value_t = 6)]
+        pad: u32,
+        /// Also export `MASKCTL_SDF_IN` (float32 SDF) and accept `MASKCTL_SDF_OUT`
+        #[arg(long)]
+        with_sdf: bool,
+        /// Command and arguments after `--`
+        #[arg(last = true, required = true)]
+        cmd: Vec<String>,
+    },
+
+    /// Promote a previously generated `--preview` or `--sweep` candidate directly to a commit
+    CommitPreview {
+        preview_id: String,
+        #[arg(long)]
+        verify: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum BranchCmd {
+    Create {
+        name: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        owner: Option<String>,
+        #[arg(long)]
+        claim: Option<String>,
+    },
+    List,
+    Switch {
+        name: String,
+    },
+    Delete {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ClaimCmd {
+    Set {
+        name: String,
+        #[arg(long)]
+        owner: String,
+        #[arg(long, num_args = 6)]
+        r#box: Option<Vec<u32>>,
+        #[arg(long, num_args = 6, allow_hyphen_values = true)]
+        world_box: Option<Vec<f64>>,
+        #[arg(long)]
+        labels: Option<String>,
+        #[arg(long)]
+        allow_overlap: bool,
+    },
+    List,
+    Release {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum PatchCmd {
+    Export {
+        #[arg(long)]
+        from: Option<u64>,
+        #[arg(long)]
+        to: Option<u64>,
+        #[arg(short = 'o', long)]
+        output: PathBuf,
+    },
+    Apply {
+        patch: PathBuf,
+        #[arg(long, value_enum, default_value_t = MergeStrategyArg::Fail)]
+        strategy: MergeStrategyArg,
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum LandmarkCmd {
+    Set {
+        name: String,
+        #[arg(long, num_args = 3, allow_hyphen_values = true)]
+        at: Option<Vec<f64>>,
+        #[arg(long, num_args = 3, allow_hyphen_values = true)]
+        at_world: Option<Vec<f64>>,
+        #[arg(long, default_value_t = 6)]
+        snap_radius: u32,
+    },
+    List,
+    Rm {
+        name: String,
+    },
+    Measure {
+        #[arg(long, num_args = 2)]
+        between: Option<Vec<String>>,
+    },
+    Export {
+        output: PathBuf,
+        #[arg(long, default_value = "LPS")]
+        coordinate_system: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum LabelsCmd {
+    List {
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+    Create {
+        name: String,
+        #[arg(long)]
+        id: Option<u16>,
+    },
+    Rename {
+        target: String,
+        new_name: String,
+    },
+    Merge {
+        src: String,
+        dst: String,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        verify: bool,
+    },
+    Delete {
+        target: String,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        verify: bool,
+    },
+    Relabel {
+        #[arg(short = 's', long)]
+        selection: String,
+        #[arg(long)]
+        from: Option<String>,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        verify: bool,
+    },
+    Separate {
+        #[arg(short = 'l', long)]
+        label: String,
+        #[arg(long)]
+        seed_a: String,
+        #[arg(long)]
+        seed_b: String,
+        #[arg(long)]
+        label_a: String,
+        #[arg(long)]
+        label_b: String,
+        #[arg(long, default_value_t = 0)]
+        gap_vox: u32,
+        #[arg(short = 's', long)]
+        selection: Option<String>,
+        #[arg(long)]
+        preview: bool,
+        #[arg(long)]
+        verify: bool,
+    },
+}
+
+pub fn run() -> i32 {
+    let cli = Cli::parse();
+    let json_out = cli.json;
+    let fields: Option<Vec<Vec<String>>> = cli.fields.as_deref().map(|f| {
+        f.split(',')
+            .map(|p| {
+                p.trim()
+                    .split('.')
+                    .map(str::to_string)
+                    .collect::<Vec<String>>()
+            })
+            .filter(|v| !v.is_empty() && !v[0].is_empty())
+            .collect()
+    });
+
+    match dispatch(cli) {
+        Ok(mut val) => {
+            if let Some(ref fpaths) = fields {
+                val = filter_fields(&val, fpaths);
+            }
+            if json_out {
+                let mut env = Map::new();
+                env.insert("ok".into(), Value::Bool(true));
+                if let Value::Object(map) = val {
+                    for (k, v) in map {
+                        env.insert(k, v);
+                    }
+                } else {
+                    env.insert("data".into(), val);
+                }
+                println!("{}", Value::Object(env));
+            } else if let Some(ascii) = val.get("ascii").and_then(Value::as_str) {
+                print!("{ascii}");
+            } else {
+                println!("{}", format_human(&val, 0));
+            }
+            EXIT_OK
+        }
+        Err(err) => {
+            let code = err.exit_code();
+            if json_out {
+                println!("{}", json!({ "ok": false, "error": err.to_json() }));
+            } else {
+                eprintln!("error [{}]: {}", err.code(), err);
+            }
+            code
+        }
+    }
+}
+
+fn read_json_input(file: Option<&PathBuf>, stdin: bool, inline: Option<&str>) -> Result<String> {
+    if let Some(s) = inline {
+        return Ok(s.to_string());
+    }
+    if stdin {
+        let mut s = String::new();
+        io::stdin().read_to_string(&mut s)?;
+        return Ok(s);
+    }
+    if let Some(p) = file {
+        return Ok(std::fs::read_to_string(p)?);
+    }
+    Err(MaskctlError::usage(
+        "provide --file PATH, --stdin, or inline JSON",
+    ))
+}
+
+fn dispatch(cli: Cli) -> Result<Value> {
+    let ws_root = cli.workspace;
+    if let Commands::Init {
+        input,
+        label_names,
+        force,
+    } = cli.command
+    {
+        return api::init(&ws_root, &input, label_names.as_deref(), force);
+    }
+
+    let ws = Workspace::open(&ws_root)?;
+    let branch = ws.resolve_branch(cli.branch.as_deref())?;
+
+    match cli.command {
+        Commands::Init { .. } => unreachable!(),
+        Commands::Info { rev } => api::info(&ws, &branch, rev),
+        Commands::Status => api::status(&ws, &branch),
+        Commands::Log { all } => api::log(&ws, &branch, all),
+        Commands::Undo => api::undo(&ws, &branch),
+        Commands::Redo => api::redo(&ws, &branch),
+        Commands::Checkout { rev } => api::checkout(&ws, &branch, rev),
+        Commands::Diff {
+            rev_a,
+            rev_b,
+            label,
+        } => api::diff(&ws, rev_a, rev_b, label.as_deref()),
+        Commands::Export {
+            output,
+            rev,
+            dtype,
+            strip_metadata,
+        } => {
+            let dt = match dtype {
+                ExportDtypeArg::Auto => ExportDtype::Auto,
+                ExportDtypeArg::U8 => ExportDtype::U8,
+                ExportDtypeArg::U16 => ExportDtype::U16,
+            };
+            api::export(&ws, &branch, &output, rev, dt, strip_metadata)
+        }
+        Commands::Branch { action } => match action {
+            BranchCmd::Create {
+                name,
+                from,
+                owner,
+                claim,
+            } => api::branch_create(&ws, &name, from.as_deref(), owner, claim),
+            BranchCmd::List => api::branch_list(&ws),
+            BranchCmd::Switch { name } => api::branch_switch(&ws, &name),
+            BranchCmd::Delete { name } => api::branch_delete(&ws, &name),
+        },
+        Commands::Claim { action } => match action {
+            ClaimCmd::Set {
+                name,
+                owner,
+                r#box,
+                world_box,
+                labels,
+                allow_overlap,
+            } => {
+                let b = r#box
+                    .map(|v| VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+                    .transpose()?;
+                let wb = world_box.map(|v| ([v[0], v[1], v[2]], [v[3], v[4], v[5]]));
+                api::claim_set(
+                    &ws,
+                    &branch,
+                    &name,
+                    owner,
+                    b,
+                    wb,
+                    labels.as_deref(),
+                    allow_overlap,
+                )
+            }
+            ClaimCmd::List => api::claim_list(&ws),
+            ClaimCmd::Release { name } => api::claim_release(&ws, &name),
+        },
+        Commands::Merge {
+            source,
+            into,
+            strategy,
+            dry_run,
+        } => api::merge(&ws, &source, &into, map_strategy(strategy), dry_run),
+        Commands::Patch { action } => match action {
+            PatchCmd::Export { from, to, output } => {
+                api::patch_export(&ws, &branch, from, to, &output)
+            }
+            PatchCmd::Apply {
+                patch,
+                strategy,
+                dry_run,
+            } => api::patch_apply(&ws, &branch, &patch, map_strategy(strategy), dry_run),
+        },
+        Commands::Render {
+            mode,
+            view,
+            selection,
+            target,
+            world_target,
+            azimuth,
+            elevation,
+            radius,
+            size,
+            labels,
+            hide,
+            ghost,
+            clip,
+            clip_box,
+            cut_plane,
+            compare,
+            against,
+            auto,
+            perspective,
+            ticks,
+            rev,
+            output,
+        } => {
+            let tv = target.map(|v| [v[0], v[1], v[2]]);
+            let tw = world_target.map(|v| [v[0], v[1], v[2]]);
+            let cb = clip_box
+                .map(|v| VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+                .transpose()?;
+            let cp = match &cut_plane {
+                Some(v) => {
+                    let pos: f64 = v[1]
+                        .parse()
+                        .map_err(|_| MaskctlError::usage("--cut-plane POS must be a number"))?;
+                    Some((v[0].as_str(), pos, v[2].as_str()))
+                }
+                None => None,
+            };
+            api::render(
+                &ws,
+                &branch,
+                map_render_mode(mode),
+                &view,
+                selection.as_deref(),
+                tv,
+                tw,
+                azimuth,
+                elevation,
+                radius,
+                size,
+                labels.as_deref(),
+                hide.as_deref(),
+                ghost.as_deref(),
+                clip,
+                cb,
+                cp,
+                compare,
+                against,
+                auto,
+                perspective,
+                ticks,
+                rev,
+                output.as_deref(),
+            )
+        }
+        Commands::Slice {
+            axis,
+            at,
+            at_mm,
+            range,
+            step,
+            count,
+            ortho,
+            at_xyz,
+            selection,
+            r#box,
+            labels,
+            hide,
+            size,
+            grid,
+            ghost_adjacent,
+            overlay_jumps,
+            against,
+            ascii,
+            rev,
+            output,
+        } => {
+            let rng = range.map(|v| (v[0], v[1]));
+            let xyz = at_xyz.map(|v| [v[0], v[1], v[2]]);
+            let bb = r#box
+                .map(|v| VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+                .transpose()?;
+            api::slice(
+                &ws,
+                &branch,
+                axis.as_deref(),
+                at,
+                at_mm,
+                rng,
+                step,
+                count,
+                ortho,
+                xyz,
+                selection.as_deref(),
+                bb,
+                labels.as_deref(),
+                hide.as_deref(),
+                size,
+                grid,
+                ghost_adjacent,
+                overlay_jumps,
+                against,
+                ascii,
+                rev,
+                output.as_deref(),
+            )
+        }
+        Commands::Pick { meta, coords } => api::pick(&ws, &meta, &coords),
+        Commands::Profile {
+            axis,
+            along,
+            at,
+            range,
+            side,
+            label,
+            rev,
+        } => api::profile(
+            &ws,
+            &branch,
+            &axis,
+            &along,
+            at,
+            range.map(|v| (v[0], v[1])),
+            &side,
+            label.as_deref(),
+            rev,
+        ),
+        Commands::Query {
+            name,
+            voxels,
+            limit,
+            rev,
+        } => api::query_selection(&ws, &branch, &name, voxels, limit, rev),
+        Commands::Select {
+            name,
+            r#box,
+            world_box,
+            sphere,
+            world_sphere,
+            slab,
+            halfspace,
+            label,
+            component,
+            contact,
+            from,
+            all,
+            rerun,
+            mode,
+            surface,
+            thin,
+            facing,
+            dilate,
+            erode,
+            shared,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let filter_labels = match &label {
+                Some(s)
+                    if r#box.is_some()
+                        || world_box.is_some()
+                        || sphere.is_some()
+                        || world_sphere.is_some()
+                        || slab.is_some()
+                        || halfspace.is_some()
+                        || from.is_some() =>
+                {
+                    ws.resolve_label_list(s)?
+                }
+                _ => Vec::new(),
+            };
+            let op = if rerun {
+                SelectOp::All
+            } else if let Some(v) = r#box {
+                SelectOp::Box {
+                    min: [v[0], v[1], v[2]],
+                    max: [v[3], v[4], v[5]],
+                }
+            } else if let Some(v) = world_box {
+                SelectOp::WorldBox {
+                    min: [v[0], v[1], v[2]],
+                    max: [v[3], v[4], v[5]],
+                }
+            } else if let Some(v) = sphere {
+                SelectOp::Sphere {
+                    center: [v[0], v[1], v[2]],
+                    radius: v[3],
+                }
+            } else if let Some(v) = world_sphere {
+                SelectOp::WorldSphere {
+                    center: [v[0], v[1], v[2]],
+                    radius_mm: v[3],
+                }
+            } else if let Some(v) = slab {
+                let ax = man.geometry.resolve_axis(&v[0])?;
+                let lo: u32 = v[1]
+                    .parse()
+                    .map_err(|_| MaskctlError::usage("--slab LO must be an integer"))?;
+                let hi: u32 = v[2]
+                    .parse()
+                    .map_err(|_| MaskctlError::usage("--slab HI must be an integer"))?;
+                SelectOp::Slab { axis: ax, lo, hi }
+            } else if let Some(v) = halfspace {
+                SelectOp::Halfspace {
+                    origin: [v[0], v[1], v[2]],
+                    normal: [v[3], v[4], v[5]],
+                }
+            } else if let Some(v) = component {
+                SelectOp::Component {
+                    seed: [v[0], v[1], v[2]],
+                    conn26: false,
+                }
+            } else if let Some(v) = contact {
+                let la = ws.resolve_label(&v[0])?;
+                let lb = ws.resolve_label(&v[1])?;
+                let rad: u32 = v[2]
+                    .parse()
+                    .map_err(|_| MaskctlError::usage("--contact RADIUS_VOX must be integer"))?;
+                SelectOp::Contact {
+                    label_a: la,
+                    label_b: lb,
+                    radius_vox: rad,
+                }
+            } else if let Some(f) = from {
+                SelectOp::From { name: f }
+            } else if let Some(s) = label {
+                SelectOp::Labels {
+                    labels: ws.resolve_label_list(&s)?,
+                }
+            } else if all {
+                SelectOp::All
+            } else {
+                return Err(MaskctlError::usage(
+                    "select needs one of --box, --world-box, --sphere, --slab, --label, --component, --contact, --from, --all, or --rerun",
+                ));
+            };
+            let sm = match mode {
+                SelectModeArg::Replace => SelectMode::Replace,
+                SelectModeArg::Add => SelectMode::Add,
+                SelectModeArg::Subtract => SelectMode::Subtract,
+                SelectModeArg::Intersect => SelectMode::Intersect,
+            };
+            let step = SelectStep {
+                mode: sm,
+                op,
+                surface_depth: surface,
+                thin_max_mm: thin,
+                facing: facing.map(|v| [v[0], v[1], v[2], v[3]]),
+                dilate_vox: dilate,
+                erode_vox: erode,
+                filter_labels,
+            };
+            api::select(&ws, &branch, &name, step, rerun, shared)
+        }
+        Commands::Selections => api::selections_list(&ws, &branch),
+        Commands::Scan {
+            kind,
+            within,
+            r#box,
+            labels,
+            axis,
+            min_jump,
+            max_jump,
+            min_run,
+            min_mm,
+            min_voxels,
+            limit,
+            reference,
+            out,
+            rev,
+        } => {
+            let bb = r#box
+                .map(|v| VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+                .transpose()?;
+            api::scan(
+                &ws,
+                &branch,
+                kind.as_deref(),
+                within.as_deref(),
+                bb,
+                labels.as_deref(),
+                axis.as_deref(),
+                min_jump,
+                max_jump,
+                min_run,
+                min_mm,
+                min_voxels,
+                limit,
+                reference,
+                out.as_deref(),
+                rev,
+            )
+        }
+        Commands::Lock {
+            max_deviation_mm,
+            reference,
+            protect_labels,
+            protect_selections,
+            off,
+        } => api::lock_cmd(
+            &ws,
+            &branch,
+            max_deviation_mm,
+            reference,
+            protect_labels,
+            protect_selections,
+            off,
+        ),
+        Commands::Landmark { action } => match action {
+            LandmarkCmd::Set {
+                name,
+                at,
+                at_world,
+                snap_radius,
+            } => api::landmark_set(
+                &ws,
+                &branch,
+                &name,
+                at.map(|v| [v[0], v[1], v[2]]),
+                at_world.map(|v| [v[0], v[1], v[2]]),
+                snap_radius,
+            ),
+            LandmarkCmd::List => api::landmark_list(&ws),
+            LandmarkCmd::Rm { name } => api::landmark_rm(&ws, &name),
+            LandmarkCmd::Measure { between } => {
+                let pair = between.as_ref().map(|v| (v[0].as_str(), v[1].as_str()));
+                api::landmark_measure(&ws, pair)
+            }
+            LandmarkCmd::Export {
+                output,
+                coordinate_system,
+            } => api::landmark_export(&ws, &output, &coordinate_system),
+        },
+        Commands::Destep {
+            edit,
+            axis,
+            sigma_axis,
+            sigma_ortho,
+            iterations,
+            max_shift_mm,
+            no_protect_features,
+            curvature_limit,
+            min_thickness_mm,
+            feather_vox,
+            band,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let parsed_band = match band {
+                Some(v) => {
+                    let bax = man.geometry.resolve_axis(&v[0])?;
+                    let fr: f32 = v[1]
+                        .parse()
+                        .map_err(|_| MaskctlError::usage("--band FROZEN must be numeric"))?;
+                    let fu: f32 = v[2]
+                        .parse()
+                        .map_err(|_| MaskctlError::usage("--band FULL must be numeric"))?;
+                    Some((bax, fr, fu))
+                }
+                None => None,
+            };
+            let params = DestepParams {
+                axis: 2,
+                sigma_axis,
+                sigma_ortho,
+                iterations,
+                max_shift_mm,
+                protect_features: !no_protect_features,
+                curvature_limit,
+                min_thickness_mm,
+                feather_vox,
+                band: parsed_band,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::destep(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                &axis,
+                params,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::Dejump {
+            edit,
+            axis,
+            max_step,
+            max_fixable_jump,
+            max_shift_mm,
+            passes,
+            window_vox,
+            min_thickness_mm,
+            feather_vox,
+            mode,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let params = DejumpParams {
+                axis: crate::analyze::jumps::JumpAxis::Auto,
+                max_step,
+                max_fixable_jump,
+                max_shift_mm,
+                passes,
+                window_vox,
+                min_thickness_mm,
+                feather_vox,
+                mode: match mode {
+                    DejumpModeArg::SdfRamp => DejumpMode::SdfRamp,
+                    DejumpModeArg::StrictRamp => DejumpMode::StrictRamp,
+                },
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::dejump(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                &axis,
+                params,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::Smooth {
+            edit,
+            method,
+            sigma_mm,
+            iterations,
+            max_shift_mm,
+            min_thickness_mm,
+            feather_vox,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let params = SmoothParams {
+                method: match method {
+                    SmoothMethodArg::Taubin => SmoothMethod::Taubin,
+                    SmoothMethodArg::Gaussian => SmoothMethod::Gaussian,
+                    SmoothMethodArg::MeanCurvature => SmoothMethod::MeanCurvature,
+                    SmoothMethodArg::Median => SmoothMethod::Median,
+                },
+                sigma_mm,
+                iterations,
+                max_shift_mm,
+                min_thickness_mm,
+                feather_vox,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::smooth(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                params,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::Sharpen {
+            edit,
+            mode,
+            radius_mm,
+            strength,
+            crevice_boost,
+            ridge_boost,
+            max_shift_mm,
+            min_thickness_mm,
+            feather_vox,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let params = SharpenParams {
+                mode: match mode {
+                    SharpenModeArg::Unsharp => SharpenMode::Unsharp,
+                    SharpenModeArg::Crevices => SharpenMode::Crevices,
+                },
+                radius_mm,
+                strength,
+                crevice_boost,
+                ridge_boost,
+                max_shift_mm,
+                min_thickness_mm,
+                feather_vox,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::sharpen(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                params,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::Straighten {
+            edit,
+            mode,
+            strength,
+            feather_mm,
+            thickness_mm,
+            search_band_mm,
+            axis_plane,
+            plane,
+            plane_points,
+            symmetry_plane,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let ap = match &axis_plane {
+                Some(v) => {
+                    let pos: f64 = v[1]
+                        .parse()
+                        .map_err(|_| MaskctlError::usage("--axis-plane COORD must be numeric"))?;
+                    Some((v[0].as_str(), pos))
+                }
+                None => None,
+            };
+            let pon = plane.map(|v| ([v[0], v[1], v[2]], [v[3], v[4], v[5]]));
+            let ppts =
+                plane_points.map(|v| ([v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]));
+            let params = StraightenParams {
+                origin_voxel: [0.0; 3],
+                normal_voxel: [1.0, 0.0, 0.0],
+                mode: match mode {
+                    StraightenModeArg::Shift => StraightenMode::Shift,
+                    StraightenModeArg::Rebuild => StraightenMode::Rebuild,
+                },
+                strength,
+                feather_mm,
+                thickness_mm,
+                search_band_mm,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::straighten(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                ap,
+                pon,
+                ppts,
+                symmetry_plane,
+                params,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::Warp {
+            edit,
+            file,
+            stdin,
+            mirror_symmetry,
+            copy_side,
+            blend_vox,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let handles = if !mirror_symmetry {
+                let txt = read_json_input(file.as_ref(), stdin, None)?;
+                let hs: Vec<WarpHandle> = serde_json::from_str(&txt)
+                    .map_err(|e| MaskctlError::usage(format!("invalid warp handles JSON: {e}")))?;
+                Some(hs)
+            } else {
+                None
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::warp(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                handles,
+                mirror_symmetry,
+                !copy_side.eq_ignore_ascii_case("neg"),
+                blend_vox,
+                opts,
+            )
+        }
+        Commands::Sculpt {
+            edit,
+            file,
+            stdin,
+            action,
+            sphere,
+            bridge,
+            chisel,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let act = match action {
+                SculptActionArg::Paint => SculptAction::Paint,
+                SculptActionArg::Erase => SculptAction::Erase,
+                SculptActionArg::Relabel => SculptAction::Relabel,
+            };
+            let prims: Vec<SculptPrim> = if file.is_some() || stdin {
+                let txt = read_json_input(file.as_ref(), stdin, None)?;
+                serde_json::from_str(&txt)
+                    .map_err(|e| MaskctlError::usage(format!("invalid sculpt batch JSON: {e}")))?
+            } else if let Some(v) = sphere {
+                vec![SculptPrim::Sphere {
+                    action: act,
+                    center: [v[0], v[1], v[2]],
+                    radius: v[3],
+                    label: None,
+                }]
+            } else if let Some(v) = bridge {
+                vec![SculptPrim::Capsule {
+                    action: act,
+                    points: vec![[v[0], v[1], v[2]], [v[3], v[4], v[5]]],
+                    radius: v[6],
+                    label: None,
+                }]
+            } else if let Some(v) = chisel {
+                vec![SculptPrim::Chisel {
+                    action: act,
+                    points: vec![[v[0], v[1], v[2]], [v[3], v[4], v[5]]],
+                    normal: [v[6], v[7], v[8]],
+                    depth: v[9],
+                    angle_deg: v[10],
+                    label: None,
+                }]
+            } else {
+                return Err(MaskctlError::usage(
+                    "sculpt needs --file, --stdin, --sphere, --bridge, or --chisel",
+                ));
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::sculpt(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.label.as_deref(),
+                &prims,
+                opts,
+            )
+        }
+        Commands::Clean {
+            edit,
+            drop_islands,
+            min_voxels,
+            min_mm3,
+            keep_largest,
+            fill_cavities,
+            max_cavity_voxels,
+            despeckle,
+            fix_pinches,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let params = CleanParams {
+                drop_islands: drop_islands
+                    || min_voxels.is_some()
+                    || min_mm3.is_some()
+                    || keep_largest.is_some(),
+                min_voxels,
+                keep_largest,
+                fill_cavities: fill_cavities || max_cavity_voxels.is_some(),
+                max_cavity_voxels,
+                despeckle_iters: despeckle,
+                fix_pinches,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::clean(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                params,
+                min_mm3,
+                opts,
+            )
+        }
+        Commands::Morph {
+            edit,
+            op,
+            radius_mm,
+            radius_vox,
+            sweep,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let r_mm = match (radius_mm, radius_vox) {
+                (Some(m), _) => m,
+                (None, Some(v)) => v * man.geometry.spacing[0] as f32,
+                (None, None) => man.geometry.spacing[0] as f32,
+            };
+            let mop = match op {
+                MorphOpArg::Dilate => MorphOp::Dilate,
+                MorphOpArg::Erode => MorphOp::Erode,
+                MorphOpArg::Open => MorphOp::Open,
+                MorphOpArg::Close => MorphOp::Close,
+            };
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::morph(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                mop,
+                r_mm,
+                sweep.as_deref(),
+                opts,
+            )
+        }
+        Commands::Labels { action } => match action {
+            LabelsCmd::List { rev } => api::labels_list(&ws, &branch, rev),
+            LabelsCmd::Create { name, id } => api::labels_create(&ws, &name, id),
+            LabelsCmd::Rename { target, new_name } => api::labels_rename(&ws, &target, &new_name),
+            LabelsCmd::Merge {
+                src,
+                dst,
+                preview,
+                verify,
+            } => api::labels_merge(
+                &ws,
+                &branch,
+                &src,
+                &dst,
+                &EditOptions {
+                    preview,
+                    verify,
+                    write_policy: WritePolicy::OverwriteAll,
+                    verify_mode: RenderMode::Labels,
+                    ..Default::default()
+                },
+            ),
+            LabelsCmd::Delete {
+                target,
+                preview,
+                verify,
+            } => api::labels_delete(
+                &ws,
+                &branch,
+                &target,
+                &EditOptions {
+                    preview,
+                    verify,
+                    write_policy: WritePolicy::OverwriteAll,
+                    verify_mode: RenderMode::Labels,
+                    ..Default::default()
+                },
+            ),
+            LabelsCmd::Relabel {
+                selection,
+                from,
+                to,
+                preview,
+                verify,
+            } => api::labels_relabel(
+                &ws,
+                &branch,
+                &selection,
+                from.as_deref(),
+                &to,
+                &EditOptions {
+                    preview,
+                    verify,
+                    write_policy: WritePolicy::OverwriteAll,
+                    verify_mode: RenderMode::Labels,
+                    ..Default::default()
+                },
+            ),
+            LabelsCmd::Separate {
+                label,
+                seed_a,
+                seed_b,
+                label_a,
+                label_b,
+                gap_vox,
+                selection,
+                preview,
+                verify,
+            } => api::labels_separate(
+                &ws,
+                &branch,
+                &label,
+                &seed_a,
+                &seed_b,
+                &label_a,
+                &label_b,
+                gap_vox,
+                selection.as_deref(),
+                &EditOptions {
+                    preview,
+                    verify,
+                    write_policy: WritePolicy::OverwriteAll,
+                    verify_mode: RenderMode::Labels,
+                    ..Default::default()
+                },
+            ),
+        },
+        Commands::Resample {
+            spacing_mm,
+            preview,
+        } => api::resample(&ws, &branch, spacing_mm, preview),
+        Commands::Pipeline {
+            edit,
+            steps,
+            file,
+            stdin,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let raw = read_json_input(file.as_ref(), stdin, steps.as_deref())?;
+            let parsed: Vec<PipelineStep> = serde_json::from_str(&raw)
+                .map_err(|e| MaskctlError::usage(format!("invalid pipeline steps JSON: {e}")))?;
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::pipeline(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                &parsed,
+                &opts,
+            )
+        }
+        Commands::Exec {
+            edit,
+            pad,
+            with_sdf,
+            cmd,
+        } => {
+            let head = ws.resolve_rev(&branch, None)?;
+            let man = ws.manifest(head)?;
+            let opts = edit.to_options(&ws, Some(&man.geometry))?;
+            api::exec_script(
+                &ws,
+                &branch,
+                edit.selection.as_deref(),
+                edit.to_box()?,
+                edit.label.as_deref(),
+                pad,
+                with_sdf,
+                &cmd,
+                &opts,
+            )
+        }
+        Commands::CommitPreview { preview_id, verify } => {
+            api::commit_preview_cmd(&ws, &branch, &preview_id, verify)
+        }
+    }
+}
+
+fn map_strategy(s: MergeStrategyArg) -> MergeStrategy {
+    match s {
+        MergeStrategyArg::Fail => MergeStrategy::Fail,
+        MergeStrategyArg::Ours => MergeStrategy::Ours,
+        MergeStrategyArg::Theirs => MergeStrategy::Theirs,
+        MergeStrategyArg::Union => MergeStrategy::Union,
+        MergeStrategyArg::LabelPriority => MergeStrategy::LabelPriority,
+    }
+}
+
+fn map_render_mode(m: RenderModeArg) -> RenderMode {
+    match m {
+        RenderModeArg::Smooth => RenderMode::Smooth,
+        RenderModeArg::Raking => RenderMode::Raking,
+        RenderModeArg::Voxel => RenderMode::Voxel,
+        RenderModeArg::Labels => RenderMode::Labels,
+        RenderModeArg::Selection => RenderMode::Selection,
+        RenderModeArg::Diff => RenderMode::Diff,
+        RenderModeArg::Jumps => RenderMode::Jumps,
+        RenderModeArg::Thickness => RenderMode::Thickness,
+        RenderModeArg::Leak => RenderMode::Leak,
+        RenderModeArg::Claims => RenderMode::Claims,
+        RenderModeArg::Branches => RenderMode::Branches,
+    }
+}
+
+fn filter_fields(val: &Value, paths: &[Vec<String>]) -> Value {
+    if paths.iter().any(|p| p.is_empty()) {
+        return val.clone();
+    }
+    match val {
+        Value::Array(arr) => Value::Array(arr.iter().map(|v| filter_fields(v, paths)).collect()),
+        Value::Object(map) => {
+            let mut out = Map::new();
+            let mut seen = Vec::new();
+            for p in paths {
+                if !seen.contains(&p[0]) {
+                    seen.push(p[0].clone());
+                }
+            }
+            for k in seen {
+                if let Some(v) = map.get(&k) {
+                    let sub: Vec<Vec<String>> = paths
+                        .iter()
+                        .filter(|p| p[0] == k)
+                        .map(|p| p[1..].to_vec())
+                        .collect();
+                    out.insert(k, filter_fields(v, &sub));
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn format_human(val: &Value, indent: usize) -> String {
+    let pad = " ".repeat(indent);
+    match val {
+        Value::Object(map) => {
+            let mut lines = Vec::new();
+            for (k, v) in map {
+                match v {
+                    Value::Object(_) => {
+                        lines.push(format!("{pad}{k}:"));
+                        lines.push(format_human(v, indent + 2));
+                    }
+                    Value::Array(arr) if !arr.is_empty() && arr.iter().any(|x| x.is_object()) => {
+                        lines.push(format!("{pad}{k}:"));
+                        for item in arr {
+                            lines.push(format!("{pad}  - {}", compact_inline(item)));
+                        }
+                    }
+                    _ => lines.push(format!("{pad}{k}: {}", compact_inline(v))),
+                }
+            }
+            lines.join("\n")
+        }
+        other => format!("{pad}{}", compact_inline(other)),
+    }
+}
+
+fn compact_inline(v: &Value) -> String {
+    match v {
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => {
+            if let Some(f) = n.as_f64() {
+                if f.fract().abs() < 1e-9 && f.abs() < 1e15 {
+                    format!("{}", f as i64)
+                } else {
+                    format!("{f:.4}")
+                }
+            } else {
+                n.to_string()
+            }
+        }
+        Value::String(s) => s.clone(),
+        Value::Array(arr) => {
+            let inner: Vec<String> = arr.iter().map(compact_inline).collect();
+            format!("[{}]", inner.join(", "))
+        }
+        Value::Object(map) => {
+            let inner: Vec<String> = map
+                .iter()
+                .map(|(k, v)| format!("{k}={}", compact_inline(v)))
+                .collect();
+            inner.join(", ")
+        }
+    }
+}
