@@ -366,6 +366,77 @@ pub fn sample_trilinear(field: &[f32], dims: [usize; 3], x: f32, y: f32, z: f32)
     c0 + fz * (c1 - c0)
 }
 
+/// Estimate local wall thickness in `mm` at a single foreground voxel `(x, y, z)` by marching
+/// along `±∇phi` up to `max_mm`. Used by narrow-band operators (`blend-seam`) to avoid
+/// computing full-volume thickness fields when only a small ribbon is modified.
+#[allow(clippy::too_many_arguments)]
+pub fn local_thickness_at(
+    mask: &[bool],
+    phi: &[f32],
+    dims: [usize; 3],
+    spacing: [f32; 3],
+    x: usize,
+    y: usize,
+    z: usize,
+    max_mm: f32,
+) -> f32 {
+    let [nx, ny, nz] = dims;
+    let i = x + nx * (y + ny * z);
+    if !mask[i] {
+        return 0.0;
+    }
+    let min_sp = spacing[0].min(spacing[1]).min(spacing[2]).max(1e-4);
+    let xm = x.saturating_sub(1);
+    let xp = (x + 1).min(nx - 1);
+    let ym = y.saturating_sub(1);
+    let yp = (y + 1).min(ny - 1);
+    let zm = z.saturating_sub(1);
+    let zp = (z + 1).min(nz - 1);
+    let gx =
+        (phi[xp + nx * (y + ny * z)] - phi[xm + nx * (y + ny * z)]) / (2.0 * spacing[0].max(1e-6));
+    let gy =
+        (phi[x + nx * (yp + ny * z)] - phi[x + nx * (ym + ny * z)]) / (2.0 * spacing[1].max(1e-6));
+    let gz =
+        (phi[x + nx * (y + ny * zp)] - phi[x + nx * (y + ny * zm)]) / (2.0 * spacing[2].max(1e-6));
+    let len = (gx * gx + gy * gy + gz * gz).sqrt();
+    if len < 0.1 {
+        return (-2.0 * phi[i]).clamp(min_sp, max_mm);
+    }
+    let n = [gx / len, gy / len, gz / len];
+    let step_mm = 0.5 * min_sp;
+    let max_steps = (max_mm / step_mm).ceil() as usize;
+    let march = |sign: f32| -> f32 {
+        let dx = sign * n[0] * step_mm / spacing[0];
+        let dy = sign * n[1] * step_mm / spacing[1];
+        let dz = sign * n[2] * step_mm / spacing[2];
+        let mut fx = x as f32;
+        let mut fy = y as f32;
+        let mut fz = z as f32;
+        for s in 1..=max_steps {
+            fx += dx;
+            fy += dy;
+            fz += dz;
+            let ix = fx.round() as isize;
+            let iy = fy.round() as isize;
+            let iz = fz.round() as isize;
+            if ix < 0
+                || iy < 0
+                || iz < 0
+                || ix >= nx as isize
+                || iy >= ny as isize
+                || iz >= nz as isize
+            {
+                return s as f32 * step_mm;
+            }
+            if !mask[ix as usize + nx * (iy as usize + ny * iz as usize)] {
+                return (s as f32 - 0.5).max(0.5) * step_mm;
+            }
+        }
+        max_mm
+    };
+    (march(1.0) + march(-1.0)).clamp(min_sp, max_mm)
+}
+
 /// 1D Gaussian blur along an arbitrary unit voxel-space direction `dir_vox` via trilinear sampling.
 /// Used for tilted CT slice stair-step removal (`destep --normal`) and oblique `blend-seam`.
 pub fn directional_blur_1d(
@@ -373,6 +444,19 @@ pub fn directional_blur_1d(
     dims: [usize; 3],
     dir_vox: [f32; 3],
     sigma_vox: f32,
+) -> Vec<f32> {
+    directional_blur_1d_banded(field, dims, dir_vox, sigma_vox, None)
+}
+
+/// Narrow-band variant of `directional_blur_1d`: skips trilinear resampling at voxels whose
+/// `|field[i]| > band_limit` (far from any zero-crossing), dramatically accelerating oblique
+/// SDF fairing on large volumes with zero change near the surface.
+pub fn directional_blur_1d_banded(
+    field: &[f32],
+    dims: [usize; 3],
+    dir_vox: [f32; 3],
+    sigma_vox: f32,
+    band_limit: Option<f32>,
 ) -> Vec<f32> {
     if sigma_vox <= 1e-4 {
         return field.to_vec();
@@ -402,10 +486,18 @@ pub fn directional_blur_1d(
         .enumerate()
         .for_each(|(z, slice_out)| {
             let fz = z as f32;
+            let z_off = z * plane;
             for y in 0..ny {
                 let fy = y as f32;
                 let row = y * nx;
                 for x in 0..nx {
+                    let v0 = field[z_off + row + x];
+                    if let Some(lim) = band_limit
+                        && v0.abs() > lim
+                    {
+                        slice_out[row + x] = v0;
+                        continue;
+                    }
                     let fx = x as f32;
                     let mut acc = 0.0f32;
                     for (ki, &w) in kernel.iter().enumerate() {

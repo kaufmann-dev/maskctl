@@ -4,8 +4,8 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::math::sdf::{
-    attachment_feather_weights, directional_blur_1d, estimate_thickness_3d, gaussian_blur_3d,
-    mean_curvature_3d,
+    attachment_feather_weights, directional_blur_1d_banded, estimate_thickness_3d,
+    gaussian_blur_3d, mean_curvature_3d,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,10 +72,16 @@ pub fn destep_sdf(
     // 1. Anisotropic (or tilted-normal / multi-axis) SDF fairing along the stepping direction,
     //    followed by zero-mean narrow-band shift compensation to prevent global shrinkage on domes!
     let mut faired = phi_orig.to_vec();
+    let max_sp = spacing[0].max(spacing[1]).max(spacing[2]);
     if let Some(n) = params.normal {
         let iso_ortho = [params.sigma_ortho; 3];
+        let blur_band = Some(
+            2.0 * (3.0 * params.sigma_axis + 3.0 * params.sigma_ortho) * max_sp
+                + params.max_shift_mm.abs()
+                + 4.0 * max_sp,
+        );
         for _ in 0..params.iterations.max(1) {
-            faired = directional_blur_1d(&faired, dims, n, params.sigma_axis);
+            faired = directional_blur_1d_banded(&faired, dims, n, params.sigma_axis, blur_band);
             if params.sigma_ortho > 1e-3 {
                 faired = gaussian_blur_3d(&faired, dims, iso_ortho);
             }

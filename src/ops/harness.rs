@@ -713,7 +713,7 @@ where
     }
     let started = Instant::now();
     let results: Result<Vec<(f64, RevisionManifest, ChangeStats, Value, String, String)>> = values
-        .par_iter()
+        .iter()
         .map(|&v| {
             let (man, stats, metrics, subtitle, summary) = eval(v)?;
             Ok((v, man, stats, metrics, subtitle, summary))

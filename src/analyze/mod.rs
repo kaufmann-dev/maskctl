@@ -115,7 +115,7 @@ pub fn scan_islands(
     let mut total_debris = 0usize;
 
     for lbl in target_labels {
-        let Some((total_vox, lbox)) = stats.get(&lbl).copied() else {
+        let Some((_total_vox, lbox)) = stats.get(&lbl).copied() else {
             continue;
         };
         let work_box = match roi_box {
@@ -154,13 +154,10 @@ pub fn scan_islands(
             if is_debris {
                 total_debris += 1;
             }
-            // Rank debris first (smallest first), then main bodies (largest first).
+            // Rank debris first (largest first so detached anatomy is immediately visible),
+            // then main bodies (largest first).
             let tier = if is_debris { 0 } else { 1 };
-            let sort_key = if is_debris {
-                cnt
-            } else {
-                total_vox.saturating_sub(cnt)
-            };
+            let sort_key = u64::MAX - cnt;
             raw_items.push((tier, sort_key, lbl, is_debris, coords));
         }
     }
