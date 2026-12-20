@@ -187,9 +187,12 @@ pub fn dejump_mask(
             }
             let changed = discrete_ramp_pass(
                 &mut cur_fg,
+                fg_orig,
                 &cur_j,
                 active,
                 &phi_orig,
+                thick_orig.as_deref(),
+                params.min_thickness_mm,
                 dims,
                 params.axis,
                 min_jump,
@@ -242,9 +245,12 @@ fn summarize_jumps(jmap: &[f32], active: &[bool], min_jump: f32) -> (u64, f32) {
 #[allow(clippy::too_many_arguments)]
 fn discrete_ramp_pass(
     fg: &mut [bool],
+    fg_orig: &[bool],
     jmap: &[f32],
     active: &[bool],
     phi_orig: &[f32],
+    thick_orig: Option<&[f32]>,
+    min_thickness_mm: f32,
     dims: [usize; 3],
     axis: JumpAxis,
     min_jump: f32,
@@ -285,9 +291,12 @@ fn discrete_ramp_pass(
                         // Check if `nb` is adjacent to foreground in its own orthogonal plane (so
                         // filling `nb` steps the contour smoothly by 1 voxel toward `i`).
                         let ortho_support = count_ortho_fg(fg, nb, dims, ax);
+                        let thin_protected =
+                            thick_orig.is_some_and(|th| fg_orig[i] && th[i] < min_thickness_mm);
                         if ortho_support >= 2 && active[nb] && phi_orig[nb].abs() <= max_shift_mm {
                             to_add.push(nb);
-                        } else if count_ortho_fg(fg, i, dims, ax) <= 2
+                        } else if !thin_protected
+                            && count_ortho_fg(fg, i, dims, ax) <= 2
                             && phi_orig[i].abs() <= max_shift_mm
                         {
                             to_remove.push(i);
