@@ -17,11 +17,10 @@ names, `sculpt`/`pipeline`/`warp`/`exec` JSON schemas, all 11 render modes,
   LZ4+BLAKE3 content-addressed chunks in `.maskwork/` (override with
   `-w/--workspace` or `MASKCTL_WORKSPACE`), with branch refs defaulting to
   `main` (override with `-b/--branch` or `MASKCTL_BRANCH`).
-- **Division of labor with `medsurface`**: Use `medsurface` for DICOM
-  ingestion, format conversion, rigid registration/fusion, Minecraft editing,
-  and surface meshing (`STL`/`PLY`/`OBJ`). Use `maskctl` for diagnosing and
-  surgically editing the voxel labelmap itself, then export and hand off to
-  `medsurface labelmap extract`.
+- **Scope**: `maskctl` inspects, diagnoses, and surgically edits discrete 3D
+  labelmaps (`.nii`, `.nii.gz`, `.nrrd`, `.mha`) and exports them with
+  preserved affine and Caret XML `LabelTable`. It does not read DICOM, perform
+  rigid scan registration, or extract triangle meshes.
 - **Always pass `--json`**: Every command prints a single-line JSON envelope on
   stdout (`{"ok":true,...}` or `{"ok":false,"error":{"code":...,"message":...}}`).
   Pass `--fields a,b.c` on verbose queries (`info`, `scan`, `log`, `status`) to
@@ -114,9 +113,7 @@ Never edit blindly. Follow this loop:
      ```sh
      maskctl export edited.nii.gz --json
      ```
-     When meshing afterwards with `medsurface labelmap extract`, remember
-     `medsurface` defaults to `--mask-smooth-mm 0.8` — lower or zero it if
-     `maskctl` already faired the surface or sharpened fine teeth.
+     The exported volume is ready for downstream surface extraction or analysis.
 
 ## Operator Selection Guide
 
@@ -145,11 +142,11 @@ Never edit blindly. Follow this loop:
   default (freezes teeth, orbital rims, foramina); pass `--no-protect-features`
   only inside broad smooth zones like a cranial vault. `--min-thickness-mm`
   (default `1.4`) strictly prevents inward erosion at or below the threshold.
-  `--band AXIS FROZEN_VOX FULL_VOX` uses **voxel coordinates** (unlike
-  `medsurface --destep band`, which uses model mm).
+  `--band AXIS FROZEN_VOX FULL_VOX` uses **voxel coordinates** (not physical
+  mm).
 - **`blend-seam` bounded vs unbounded planes**: For a partial-FOV scan fused
-  inside a wider scan (e.g., CBCT inside CT via `medsurface --overlap first`),
-  prefer `--seam-box` over infinite `--axis-plane`: it automatically derives
+  inside a wider scan (e.g., CBCT inside CT), prefer `--seam-box` over infinite
+  `--axis-plane`: it automatically derives
   finite interior faces so no blending stripe leaks past the FOV corners. Uses
   4th-order curvature-preserving Twicing fairing (zero dome grooving) and edits
   nothing outside `±band_mm`.
