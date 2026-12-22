@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::analyze::diff::diff_revisions;
 use crate::analyze::jumps::{JumpAxis, compute_stairstep_map, scan_jumps, scan_stairsteps};
 use crate::analyze::necks::scan_necks;
+use crate::analyze::openings::scan_openings;
 use crate::analyze::path::{PathSpec, Space, find_path, path_json};
 use crate::analyze::report::build_qa_report;
 use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
@@ -1532,6 +1533,8 @@ pub fn scan(
     min_mm: f64,
     max_area_mm2: Option<f64>,
     min_voxels: Option<u64>,
+    max_radius_mm: Option<f64>,
+    image: Option<&str>,
     limit: usize,
     reference_rev: Option<u64>,
     out_dir: Option<&Path>,
@@ -1633,6 +1636,17 @@ pub fn scan(
             min_voxels.unwrap_or(100) as usize,
             limit,
         )?)?),
+        "openings" => Ok(serde_json::to_value(scan_openings(
+            ws,
+            branch,
+            r,
+            &man,
+            labels.as_deref(),
+            roi_box,
+            max_radius_mm,
+            image,
+            limit,
+        )?)?),
         "contacts" => Ok(serde_json::to_value(scan_contacts(
             ws, branch, r, &man, roi_box, limit,
         )?)?),
@@ -1650,7 +1664,7 @@ pub fn scan(
             limit,
         )?)?),
         other => Err(MaskctlError::usage(format!(
-            "unknown scan kind {other:?}: use jumps, stairsteps, islands, cavities, thin, necks, spikes, contacts, symmetry, or asymmetry"
+            "unknown scan kind {other:?}: use jumps, stairsteps, islands, cavities, thin, necks, openings, spikes, contacts, symmetry, or asymmetry"
         ))),
     }
 }

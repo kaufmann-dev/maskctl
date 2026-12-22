@@ -3,6 +3,7 @@
 pub mod diff;
 pub mod jumps;
 pub mod necks;
+pub mod openings;
 pub mod path;
 pub mod report;
 pub mod symmetry;

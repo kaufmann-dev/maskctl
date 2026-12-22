@@ -97,14 +97,14 @@ pub fn path_json(manifest: &RevisionManifest, res: &PathResult) -> Value {
     out
 }
 
-struct Grid {
-    bbox: VoxelBox,
-    size: [usize; 3],
+pub(super) struct Grid {
+    pub bbox: VoxelBox,
+    pub size: [usize; 3],
     steps: Vec<[i32; 3]>,
 }
 
 impl Grid {
-    fn new(bbox: VoxelBox, conn26: bool) -> Self {
+    pub fn new(bbox: VoxelBox, conn26: bool) -> Self {
         let mut steps = Vec::new();
         for z in -1..=1i32 {
             for y in -1..=1i32 {
@@ -123,24 +123,24 @@ impl Grid {
         }
     }
 
-    fn local(&self, i: usize) -> [usize; 3] {
+    pub fn local(&self, i: usize) -> [usize; 3] {
         let [nx, ny, _] = self.size;
         [i % nx, i / nx % ny, i / (nx * ny)]
     }
 
-    fn voxel(&self, i: usize) -> [u32; 3] {
+    pub fn voxel(&self, i: usize) -> [u32; 3] {
         let p = self.local(i);
         std::array::from_fn(|a| self.bbox.min[a] + p[a] as u32)
     }
 
-    fn index(&self, v: [u32; 3]) -> usize {
+    pub fn index(&self, v: [u32; 3]) -> usize {
         let p: [usize; 3] = std::array::from_fn(|a| (v[a] - self.bbox.min[a]) as usize);
         p[0] + self.size[0] * (p[1] + self.size[1] * p[2])
     }
 
     /// Call `f(step_index, neighbor)` for every neighbor inside the box.
     #[inline]
-    fn neighbors(&self, i: usize, mut f: impl FnMut(usize, usize)) {
+    pub fn neighbors(&self, i: usize, mut f: impl FnMut(usize, usize)) {
         let p = self.local(i);
         for (s, d) in self.steps.iter().enumerate() {
             let q: [usize; 3] = std::array::from_fn(|a| p[a].wrapping_add_signed(d[a] as isize));
@@ -202,7 +202,7 @@ fn endpoint_indices(
 }
 
 /// Normals of the candidate cross-section planes, one per axis, face diagonal, and space diagonal.
-const NORMALS: [[i32; 3]; 13] = [
+pub(super) const NORMALS: [[i32; 3]; 13] = [
     [1, 0, 0],
     [0, 1, 0],
     [0, 0, 1],
@@ -218,6 +218,14 @@ const NORMALS: [[i32; 3]; 13] = [
     [-1, 1, 1],
 ];
 
+/// Signed layer of `p` along `normal`. A slab of as many layers as `normal` has nonzero parts stops
+/// face, edge, and corner steps alike.
+pub(super) fn layer(normal: [i32; 3], center: [usize; 3], p: [usize; 3]) -> i32 {
+    (0..3)
+        .map(|a| normal[a] * (p[a] as i32 - center[a] as i32))
+        .sum()
+}
+
 /// An opening's cross-section: a slab just thick enough to stop edge and corner steps.
 struct Cut {
     voxels: Vec<usize>,
@@ -226,16 +234,9 @@ struct Cut {
 }
 
 impl Cut {
-    /// Signed layer of `p`; the slab itself is layers `0..thickness`.
-    fn layer(normal: [i32; 3], center: [usize; 3], p: [usize; 3]) -> i32 {
-        (0..3)
-            .map(|a| normal[a] * (p[a] as i32 - center[a] as i32))
-            .sum()
-    }
-
     /// `true` on the side the normal points to.
     fn ahead(&self, p: [usize; 3]) -> bool {
-        Self::layer(self.normal, self.center, p) > 0
+        layer(self.normal, self.center, p) > 0
     }
 
     /// Smallest cross-section through any of `at` that is closed off by solid voxels in the grid.
@@ -266,7 +267,7 @@ impl Cut {
                 closed = (0..3).all(|a| p[a] > 0 && p[a] + 1 < grid.size[a])
                     && voxels.len() < limit(&best);
                 wide.neighbors(i, |_, j| {
-                    let layer = Self::layer(normal, center, grid.local(j));
+                    let layer = layer(normal, center, grid.local(j));
                     if open[j] && (0..thickness).contains(&layer) && seen.insert(j) {
                         voxels.push(j);
                     }
@@ -307,7 +308,7 @@ fn flood(grid: &Grid, open: &[bool], from: &[usize]) -> Vec<bool> {
 
 /// Squared clearance of the widest way and that way itself, shortest first. `step` can forbid
 /// single steps; it is asked in walking direction.
-fn widest_route(
+pub(super) fn widest_route(
     grid: &Grid,
     inside: &[bool],
     d2: &[f32],

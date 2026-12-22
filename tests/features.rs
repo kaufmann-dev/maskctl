@@ -701,6 +701,76 @@ fn necks_finds_pieces_on_thin_attachments_only() {
 }
 
 #[test]
+fn openings_lists_passages_but_not_dents_or_wide_holes() {
+    // A 3-voxel plate with a 1-voxel hole, a corner-only leak, a 3x3 hole, a dent, and a 9x9 hole.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [15, 44, 24], |x, y, z| {
+        let hole = (y, z) == (4, 4)
+            || (z == 12 && y == if x == 6 { 4 } else { 5 })
+            || ((12..=14).contains(&y) && (4..=6).contains(&z))
+            || (x < 8 && (12..=14).contains(&y) && (14..=16).contains(&z))
+            || ((24..=32).contains(&y) && (6..=14).contains(&z));
+        u8::from((6..=8).contains(&x) && (1..=42).contains(&y) && (1..=22).contains(&z) && !hole)
+    });
+    let v = ok(&ws, &["scan", "openings", "--max-radius-mm", "1.0"]);
+    let found: Vec<_> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let at = &i["bbox"]["min"];
+            (
+                at[1].as_u64().unwrap(),
+                at[2].as_u64().unwrap(),
+                i["metrics"]["radius_vox"].as_f64().unwrap(),
+                i["metrics"]["corner_only"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(v["total_found"], 3, "{found:?}");
+    assert!(found[..2].contains(&(4, 4, 1.0, false)), "{found:?}");
+    assert!(found[..2].iter().any(|f| f.1 == 12 && f.3), "{found:?}");
+    assert_eq!(found[2], (12, 4, 2.0, false));
+
+    // Its selection is exactly what closes it, also for corner steps.
+    let around = ["path", "--from", "7", "4", "4", "--to", "2", "4", "4"];
+    assert_eq!(ok(&ws, &around)["connected"], true);
+    let n = found.iter().position(|f| f.1 == 12).unwrap() + 1;
+    let block = format!("scan.openings.{n}");
+    let leak = [
+        "path",
+        "--from",
+        "2",
+        "4",
+        "12",
+        "--to",
+        "12",
+        "5",
+        "12",
+        "--connectivity",
+        "26",
+        "--box",
+        "0",
+        "1",
+        "9",
+        "14",
+        "9",
+        "15",
+    ];
+    assert_eq!(ok(&ws, &leak)["connected"], true);
+    assert_eq!(
+        ok(&ws, &[&leak[..], &["--block", &block]].concat())["connected"],
+        false
+    );
+    fails(
+        &ws,
+        &["scan", "openings", "--max-radius-mm", "0.1"],
+        2,
+        "usage",
+    );
+}
+
+#[test]
 fn free_camera_looks_where_told_and_pick_agrees() {
     // A closed room with a `core` patch in the middle of three walls.
     let dir = tempfile::tempdir().unwrap();

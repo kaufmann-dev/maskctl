@@ -55,8 +55,8 @@ Never edit blindly. Follow this loop:
    maskctl scan jumps --labels shell --axis auto --json
    ```
    Omit `KIND` for a cached full-volume QA summary; pass `jumps`, `stairsteps`,
-   `islands`, `cavities`, `thin`, `necks`, `spikes`, `contacts`, `symmetry`, or
-   `asymmetry` to detect ranked clusters, auto-save selections `scan.KIND.1..N`,
+   `islands`, `cavities`, `thin`, `necks`, `openings`, `spikes`, `contacts`,
+   `symmetry`, or `asymmetry` to detect ranked clusters, auto-save selections `scan.KIND.1..N`,
    and get a ready-to-run `next` command.
 3. **Choose the right visual or quantitative view**:
    - **Terraces & fusion seams**: `maskctl render --mode raking --view overview --json`
@@ -101,6 +101,9 @@ Never edit blindly. Follow this loop:
      - `--image NAME --open-range LO HI` repeats the search in a reference image
        (values in the range are open) and returns it under `image`, so you can
        compare an opening's width with the source.
+   - **Find small openings**: `maskctl scan openings --max-radius-mm R --box ... --image NAME --json`
+     lists holes and leaks with the source values in and around each one. Decide
+     case by case which are real; nothing is filled automatically.
    - **Keep it true**: save what later edits must not break, then re-test all of it
      with one command (exit 3 if anything fails):
      ```sh

@@ -45,18 +45,25 @@ Omit `KIND` for a full cached QA report (optionally `--reference REV --out qa/`
 to write `report.json` and `report.md`). Pass a `KIND` to save selections
 `scan.<KIND>.1..N` and return ranked findings with `next` commands:
 
-| `KIND` (aliases)              | Default focus & key options                                                                             |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `jumps`                       | `--axis auto\|x\|y\|z` (default `auto`), `--min-jump 1.5`, `--max-jump 6.5`                             |
-| `stairsteps`                  | `--axis x\|y\|z` (default `z`), `--min-run 3`                                                           |
-| `islands` (`components`)      | `--min-voxels N`                                                                                        |
-| `cavities`                    | Enclosed background voids inside foreground                                                             |
-| `thin`                        | Walls thinner than `--min-mm 2.0`                                                                       |
-| `spikes` (`spurs`, `pinches`) | 1-voxel protruding spurs and 2×2 diagonal checkerboard pinches                                          |
-| `necks`                       | Pieces a cut of `--max-area-mm2 A` would free, from `--min-voxels 100` up; use `--box` on large volumes |
-| `contacts`                    | Pairs of distinct labels touching each other                                                            |
-| `symmetry`                    | Estimates whole-volume bilateral mid-sagittal plane (`plane.origin_voxel`, `normal_voxel`)              |
-| `asymmetry`                   | Regions with largest bilateral asymmetry relative to the symmetry plane                                 |
+| `KIND` (aliases)              | Default focus & key options                                                                                                              |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `jumps`                       | `--axis auto\|x\|y\|z` (default `auto`), `--min-jump 1.5`, `--max-jump 6.5`                                                              |
+| `stairsteps`                  | `--axis x\|y\|z` (default `z`), `--min-run 3`                                                                                            |
+| `islands` (`components`)      | `--min-voxels N`                                                                                                                         |
+| `cavities`                    | Enclosed background voids inside foreground                                                                                              |
+| `thin`                        | Walls thinner than `--min-mm 2.0`                                                                                                        |
+| `spikes` (`spurs`, `pinches`) | 1-voxel protruding spurs and 2×2 diagonal checkerboard pinches                                                                           |
+| `necks`                       | Pieces a cut of `--max-area-mm2 A` would free, from `--min-voxels 100` up; use `--box` on large volumes                                  |
+| `openings`                    | Holes, channels and corner-only gaps up to `--max-radius-mm R`, narrowest first; `--image NAME` adds source values; dents are not listed |
+| `contacts`                    | Pairs of distinct labels touching each other                                                                                             |
+| `symmetry`                    | Estimates whole-volume bilateral mid-sagittal plane (`plane.origin_voxel`, `normal_voxel`)                                               |
+| `asymmetry`                   | Regions with largest bilateral asymmetry relative to the symmetry plane                                                                  |
+
+Each `openings` item reports `radius_vox` as `path` does, `corner_only`, and with
+`--image` the values `inside`, on both `sides`, and in the surrounding `wall`: an
+opening whose inside looks like its wall is probably false. Its selection is the
+narrowest cross-section, so filling exactly those voxels closes it. Pass `--box`
+on large volumes.
 
 All targeted scans accept `--within SEL`, `--box X0 Y0 Z0 X1 Y1 Z1`,
 `-l/--labels`, `--limit 10`, and `--rev REV`.

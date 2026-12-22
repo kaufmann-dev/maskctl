@@ -653,7 +653,7 @@ pub enum Commands {
     Selections,
 
     /// Unified diagnostics: omit KIND for full cached QA report (with optional --out qa/),
-    /// or pass jumps | stairsteps | islands | cavities | thin | spikes | contacts | symmetry | asymmetry
+    /// or pass jumps | stairsteps | islands | cavities | thin | necks | openings | spikes | contacts | symmetry | asymmetry
     Scan {
         kind: Option<String>,
         #[arg(long)]
@@ -676,6 +676,12 @@ pub enum Commands {
         /// necks: report pieces that a cut of at most this area would free (default 6 voxel faces)
         #[arg(long)]
         max_area_mm2: Option<f64>,
+        /// openings: widest opening reported, as `radius_mm` in `path` (default 2 voxels)
+        #[arg(long)]
+        max_radius_mm: Option<f64>,
+        /// openings: also report this reference image's values in, beside, and around each opening
+        #[arg(long, value_name = "NAME")]
+        image: Option<String>,
         /// islands: largest size counted as debris; necks: smallest piece reported (default 100)
         #[arg(long)]
         min_voxels: Option<u64>,
@@ -1850,6 +1856,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
             min_run,
             min_mm,
             max_area_mm2,
+            max_radius_mm,
+            image,
             min_voxels,
             limit,
             reference,
@@ -1873,6 +1881,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 min_mm,
                 max_area_mm2,
                 min_voxels,
+                max_radius_mm,
+                image.as_deref(),
                 limit,
                 reference,
                 out.as_deref(),

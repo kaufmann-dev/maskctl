@@ -10,6 +10,7 @@ See [AGENTS.md](AGENTS.md) for the complete LLM operating manual, recipes, and `
 - **Multi-label native**: reads and writes `.nii`, `.nii.gz` (preserving NIfTI affine and Caret XML `LabelTable`), `.nrrd` (raw/gzip), and `.mha` (raw/zlib), handing off surface mesh extraction to `medsurface labelmap extract`.
 - **Reference images**: add the grey-value scan a labelmap came from, see it under label outlines, select by intensity, and pass it to scripts.
 - **Path tests**: check whether two places are connected, how wide the way is, where it is narrowest, and whether it is the only one.
+- **Small openings**: list every hole and leak up to a given width, with the source image's values at each one.
 - **Saved checks**: record what must stay true (sealed walls, open passages, untouched labels, single pieces, no contact) and re-test it after every edit.
 - **Visual-first LLM fast loops**: every editing command supports `--preview`, parallel `--sweep param=v1,v2,v3` (one A/B/C/D comparison sheet + instant `commit-preview`), and inline `--verify` before/after sheets.
 - **Quantization-free SDF `pipeline` + sandboxed `exec` bridge**: chain multiple continuous `f32` SDF transforms with a single final quantization, or run any ad-hoc Python/NumPy script on a cropped padded ROI `.npy` (and optional `--with-sdf`) under full label protection, claim, edit-lock, and revision-history guarantees.
