@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::Result;
+use crate::geometry::VoxelBox;
 use crate::render::camera::Camera;
 use crate::render::font::RgbaImage;
 use crate::render::raycast::VisibilityFilter;
@@ -27,6 +28,8 @@ pub struct Tile3D {
     pub camera: Camera,
     pub image: RgbaImage,
     pub subtitle: Option<String>,
+    /// Set when this tile is clipped differently from the rest of the sheet.
+    pub clip_box: Option<VoxelBox>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,6 +45,8 @@ pub struct Tile3DSidecar {
     pub viewport: [u32; 4],
     pub camera: Camera,
     pub rev: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_box: Option<VoxelBox>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -253,6 +258,7 @@ pub fn compose_3d_sheet(
             viewport: [x0, y0, tw, th],
             camera: tile.camera.clone(),
             rev: tile_revs.get(i).copied().unwrap_or(0),
+            clip_box: tile.clip_box,
         });
     }
 

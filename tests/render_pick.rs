@@ -69,6 +69,7 @@ fn raycast_and_slice_pick_roundtrip() {
                 camera: cam,
                 image: img,
                 subtitle: None,
+                clip_box: None,
             }
         })
         .collect();

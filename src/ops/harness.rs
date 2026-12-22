@@ -1001,6 +1001,7 @@ fn render_comparison_sheet(
         camera: cam.clone(),
         image: orig_scene.render_tile(&cam, mode),
         subtitle: None,
+        clip_box: None,
     });
     revs.push(rev_label);
 
@@ -1012,6 +1013,7 @@ fn render_comparison_sheet(
             camera: cam.clone(),
             image: sc.render_tile(&cam, mode),
             subtitle: sub.clone(),
+            clip_box: None,
         });
         revs.push(rev_label);
     }
@@ -1031,6 +1033,7 @@ fn render_comparison_sheet(
             camera: cam.clone(),
             image: diff_sc.render_tile(&cam, RenderMode::Diff),
             subtitle: None,
+            clip_box: None,
         });
         revs.push(rev_label);
     }

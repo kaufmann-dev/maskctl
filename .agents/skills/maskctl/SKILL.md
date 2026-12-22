@@ -157,6 +157,12 @@ Never edit blindly. Follow this loop:
      split a piece, or join two, and reports the count as `held_back`. Use it
      when smoothing near thin walls or small openings. It does not protect an
      opening's *width*: pair it with `check add ... --min-radius-mm`.
+   - Review what an edit changed with `maskctl diff A B --spots 24 --json` and
+     open its `images`: each changed place before, after, and with its changes
+     marked, deepest change first (selections `diff.spot.K`). It is built to
+     expose side effects such as stray ridges and filled gaps. Places where
+     only the outermost voxel layer changed come last; `not_shown` counts what
+     was left out, so a clean sheet is not proof for those.
    - Verify with `maskctl diff 0 <head> --json` and
      `maskctl scan --reference 0 --out qa/ --json`.
    - Export atomically (preserving affine + Caret XML `LabelTable`):

@@ -355,11 +355,22 @@ pub enum Commands {
     Checkout { rev: u64 },
 
     /// Compare two revisions (voxel deltas, Dice/IoU, max/p95 surface shift in mm)
+    ///
+    /// With --spots, also list the places that changed, farthest-moved surface first, save them as
+    /// selections `diff.spot.K`, and draw each one before, after, and with its changes marked.
+    /// Places where only the outermost layer of voxels changed come last. `not_shown` counts what
+    /// was left out.
     Diff {
         rev_a: u64,
         rev_b: u64,
         #[arg(short = 'l', long)]
         label: Option<String>,
+        /// Show the N most striking changed places
+        #[arg(long, value_name = "N", num_args = 0..=1, default_missing_value = "12")]
+        spots: Option<usize>,
+        /// File for the --spots image
+        #[arg(short, long, requires = "spots")]
+        output: Option<PathBuf>,
     },
 
     /// Save the labels in a file as one revision (counterpart of `export`), or refuse the whole file
@@ -1500,7 +1511,17 @@ fn dispatch(cli: Cli) -> Result<Value> {
             rev_a,
             rev_b,
             label,
-        } => api::diff(&ws, rev_a, rev_b, label.as_deref()),
+            spots,
+            output,
+        } => api::diff(
+            &ws,
+            &branch,
+            rev_a,
+            rev_b,
+            label.as_deref(),
+            spots,
+            output.as_deref(),
+        ),
         Commands::Import {
             file,
             note: _,

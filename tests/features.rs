@@ -1132,3 +1132,95 @@ fn import_writes_a_whole_file_as_one_revision_or_nothing() {
         "refused files change nothing"
     );
 }
+
+#[test]
+fn diff_spots_ranks_deep_changes_first_and_shows_them_inside_closed_objects() {
+    // A closed box with uneven voxels. The edit adds a bar across the inside and a bump outside.
+    let dims = [40usize, 36, 34];
+    let start = move |x: usize, y: usize, z: usize| {
+        let near = |v: usize, n: usize| !(3..n - 3).contains(&v);
+        let out = |v: usize, n: usize| v == 0 || v == n - 1;
+        let gone = out(x, dims[0]) || out(y, dims[1]) || out(z, dims[2]);
+        u8::from(!gone && (near(x, dims[0]) || near(y, dims[1]) || near(z, dims[2])))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace_at(dir.path(), [40, 36, 34], [0.5, 0.75, 1.25], |x, y, z| {
+        start(x as usize, y as usize, z as usize)
+    });
+    let file = dir.path().join("a.npy");
+    write_labels(&file, dims, |x, y, z| match (x, y, z) {
+        (3..=36, 18, 17) => 1,
+        (20..=22, 35, 10) => 2,
+        _ => start(x, y, z),
+    });
+    ok(&ws, &["import", file.to_str().unwrap()]);
+
+    let v = ok(&ws, &["diff", "0", "1", "--spots"]);
+    let spots = &v["spots"];
+    assert_eq!(spots["total"], 2, "{spots}");
+    let (bar, bump) = (&spots["items"][0], &spots["items"][1]);
+    assert_eq!((&bar["voxels"], &bar["added"]), (&json!(34), &json!(34)));
+    assert_eq!(bar["one_layer"], false);
+    // The middle of the bar is out of measuring range; the bump lies on the surface, but its label
+    // is new there.
+    assert_eq!(bar["shift_mm"], 10.0, "{bar}");
+    assert_eq!(bump["bbox"]["min"], json!([20, 35, 10]));
+    assert_eq!(
+        ok(&ws, &["selections"])["selections"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // The bar is visible after the edit and absent before, although a wall surrounds it.
+    let meta = spots["images"][0]["meta"].as_str().unwrap();
+    let side: Value = serde_json::from_str(&std::fs::read_to_string(meta).unwrap()).unwrap();
+    let hit = |tile: &str| {
+        let tiles = side["tiles"].as_array().unwrap();
+        let t = tiles.iter().find(|t| t["name"] == tile).unwrap();
+        let vp: Vec<f64> = serde_json::from_value(t["viewport"].clone()).unwrap();
+        let (u, w) = (vp[0] + vp[2] / 2.0, vp[1] + vp[3] / 2.0);
+        ok(&ws, &["pick", meta, &u.to_string(), &w.to_string()])["picks"][0].clone()
+    };
+    let after = hit("spot1_after");
+    assert_eq!(
+        (&after["voxel"][1], &after["voxel"][2]),
+        (&json!(18), &json!(17)),
+        "{after}"
+    );
+    let before = hit("spot1_before");
+    assert_ne!(
+        (&before["voxel"][1], &before["voxel"][2]),
+        (&json!(18), &json!(17)),
+        "{before}"
+    );
+
+    // What is left out is counted, and --label looks at one label only.
+    let out = dir.path().join("s.png");
+    let v = ok(
+        &ws,
+        &[
+            "diff",
+            "0",
+            "1",
+            "--spots",
+            "1",
+            "-o",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(out.is_file());
+    let deeper = &v["spots"]["not_shown"]["deeper"];
+    assert_eq!(
+        (&deeper["places"], &deeper["voxels"]),
+        (&json!(1), &json!(3)),
+        "{v}"
+    );
+    let v = ok(&ws, &["diff", "0", "1", "--spots", "-l", "core"]);
+    assert_eq!(v["spots"]["items"][0]["voxels"], 3, "{v}");
+    assert_eq!(
+        ok(&ws, &["diff", "1", "1", "--spots"])["spots"]["images"],
+        json!([])
+    );
+}

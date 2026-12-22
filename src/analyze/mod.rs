@@ -6,6 +6,7 @@ pub mod necks;
 pub mod openings;
 pub mod path;
 pub mod report;
+pub mod spots;
 pub mod symmetry;
 
 use std::collections::BTreeMap;

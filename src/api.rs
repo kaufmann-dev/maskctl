@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use glam::DVec3;
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
 use crate::analyze::diff::diff_revisions;
@@ -14,6 +15,7 @@ use crate::analyze::necks::scan_necks;
 use crate::analyze::openings::scan_openings;
 use crate::analyze::path::{PathSpec, Space, find_path, path_json};
 use crate::analyze::report::build_qa_report;
+use crate::analyze::spots::{Spot, draw_spot, find_spots};
 use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
 use crate::analyze::{
     save_scan_selection, scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin,
@@ -212,9 +214,112 @@ pub fn checkout(ws: &Workspace, branch: &str, rev: u64) -> Result<Value> {
     Ok(json!({ "branch": branch, "from": old, "head": new }))
 }
 
-pub fn diff(ws: &Workspace, rev_a: u64, rev_b: u64, label_spec: Option<&str>) -> Result<Value> {
-    let fl = label_spec.map(|s| ws.resolve_label(s)).transpose()?;
-    Ok(serde_json::to_value(diff_revisions(ws, rev_a, rev_b, fl)?)?)
+pub fn diff(
+    ws: &Workspace,
+    branch: &str,
+    rev_a: u64,
+    rev_b: u64,
+    label_spec: Option<&str>,
+    spots: Option<usize>,
+    output: Option<&Path>,
+) -> Result<Value> {
+    let label = label_spec.map(|s| ws.resolve_label(s)).transpose()?;
+    let mut out = serde_json::to_value(diff_revisions(ws, rev_a, rev_b, label)?)?;
+    if let Some(limit) = spots {
+        out["spots"] = diff_spots(ws, branch, rev_a, rev_b, label, limit, output)?;
+    }
+    Ok(out)
+}
+
+/// Places per image, so that a sheet stays readable.
+const SPOTS_PER_SHEET: usize = 12;
+
+/// Save the most striking changed places as selections and draw them before and after.
+fn diff_spots(
+    ws: &Workspace,
+    branch: &str,
+    rev_a: u64,
+    rev_b: u64,
+    label: Option<u16>,
+    limit: usize,
+    output: Option<&Path>,
+) -> Result<Value> {
+    let (ma, mb) = (ws.manifest(rev_a)?, ws.manifest(rev_b)?);
+    let found = find_spots(ws, &ma, &mb, label)?;
+    let (shown, hidden) = found.split_at(limit.min(found.len()));
+    let mut items = Vec::new();
+    for (i, s) in shown.iter().enumerate() {
+        let name = format!("diff.spot.{}", i + 1);
+        save_scan_selection(ws, branch, rev_b, &name, &s.voxels)?;
+        let center: [f64; 3] = std::array::from_fn(|a| {
+            s.voxels.iter().map(|v| f64::from(v[a])).sum::<f64>() / s.voxels.len() as f64
+        });
+        let mut item = serde_json::to_value(s)?;
+        item["selection"] = json!(name);
+        item["voxels"] = json!(s.voxels.len());
+        item["centroid"] = json!(center);
+        items.push(item);
+    }
+    let mut images = Vec::new();
+    for (sheet, group) in shown.chunks(SPOTS_PER_SHEET).enumerate() {
+        let first = sheet * SPOTS_PER_SHEET;
+        let drawn = group
+            .par_iter()
+            .enumerate()
+            .map(|(i, s)| draw_spot(ws, (rev_a, &ma), (rev_b, &mb), s, first + i + 1, 320))
+            .collect::<Result<Vec<_>>>()?;
+        let (tiles, revs): (Vec<Tile3D>, Vec<u64>) = drawn.into_iter().flatten().unzip();
+        let cols = if group.len() > 2 { 6 } else { 3 };
+        let (img, side) = compose_3d_sheet(
+            &tiles,
+            &revs,
+            cols,
+            &format!(
+                "maskctl diff {rev_a} -> {rev_b} | places {}-{} of {}, {} of them one layer deep",
+                first + 1,
+                first + group.len(),
+                found.len(),
+                found.iter().filter(|s| s.one_layer).count()
+            ),
+            &mb.geometry.units,
+            false,
+            &diff_legend(),
+        );
+        let path = match output {
+            Some(p) if sheet == 0 => p.to_path_buf(),
+            Some(p) => {
+                let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                p.with_file_name(format!("{stem}-{}.png", sheet + 1))
+            }
+            None => ws.next_render_path(&format!("diff-r{rev_a}-r{rev_b}")),
+        };
+        let sidecar = RenderSidecar::Render3D {
+            revision: rev_b,
+            branch: branch.to_string(),
+            mode: RenderMode::Labels.as_str().to_string(),
+            image: path.to_string_lossy().into(),
+            width: img.width,
+            height: img.height,
+            filter: VisibilityFilter::default(),
+            tiles: side,
+        };
+        let (image, meta) = save_with_sidecar(&img, &path, &sidecar)?;
+        images.push(json!({ "image": image, "meta": meta }));
+    }
+    let count = |one_layer: bool| {
+        let of: Vec<&Spot> = hidden.iter().filter(|s| s.one_layer == one_layer).collect();
+        json!({
+            "places": of.len(),
+            "voxels": of.iter().map(|s| s.voxels.len()).sum::<usize>(),
+            "largest_shift_mm": of.first().map_or(0.0, |s| s.shift_mm),
+        })
+    };
+    Ok(json!({
+        "total": found.len(),
+        "not_shown": { "deeper": count(false), "one_layer": count(true) },
+        "items": items,
+        "images": images,
+    }))
 }
 
 pub fn export(
@@ -655,6 +760,7 @@ pub fn render(
                 camera: cam.clone(),
                 image: cmp_scene.render_tile(&cam, mode),
                 subtitle: None,
+                clip_box: None,
             });
             tile_revs.push(cmp_rev);
             tiles.push(Tile3D {
@@ -663,6 +769,7 @@ pub fn render(
                 camera: cam.clone(),
                 image: scene.render_tile(&cam, mode),
                 subtitle: None,
+                clip_box: None,
             });
             tile_revs.push(r);
         }
@@ -675,6 +782,7 @@ pub fn render(
                 camera: cam,
                 image: img,
                 subtitle: None,
+                clip_box: None,
             });
             tile_revs.push(r);
         }
@@ -732,6 +840,19 @@ pub fn render(
     }))
 }
 
+fn diff_legend() -> Vec<LegendEntry> {
+    [
+        ("added", [56, 224, 96]),
+        ("removed", [235, 65, 65]),
+        ("relabeled", [245, 195, 55]),
+    ]
+    .map(|(label, color)| LegendEntry {
+        label: label.into(),
+        color,
+    })
+    .into()
+}
+
 fn build_legend(ws: &Workspace, scene: &RayScene, mode: RenderMode) -> Result<Vec<LegendEntry>> {
     match mode {
         RenderMode::Labels => {
@@ -745,20 +866,7 @@ fn build_legend(ws: &Workspace, scene: &RayScene, mode: RenderMode) -> Result<Ve
                 })
                 .collect())
         }
-        RenderMode::Diff => Ok(vec![
-            LegendEntry {
-                label: "added".into(),
-                color: [56, 224, 96],
-            },
-            LegendEntry {
-                label: "removed".into(),
-                color: [235, 65, 65],
-            },
-            LegendEntry {
-                label: "relabeled".into(),
-                color: [245, 195, 55],
-            },
-        ]),
+        RenderMode::Diff => Ok(diff_legend()),
         RenderMode::Jumps => Ok(vec![
             LegendEntry {
                 label: "0-1 vox".into(),
@@ -1193,7 +1301,7 @@ pub fn pick(ws: &Workspace, meta_path: &Path, coords: &[f64]) -> Result<Value> {
         } => {
             // Pick the surface that the image shows.
             let smooth = mode == RenderMode::Smooth.as_str();
-            let mut scenes: BTreeMap<u64, RayScene> = BTreeMap::new();
+            let mut scenes = BTreeMap::new();
             let mut picks = Vec::new();
             for &[u, v] in coords.as_chunks::<2>().0 {
                 let tile = tiles.iter().find(|t| {
@@ -1207,13 +1315,21 @@ pub fn pick(ws: &Workspace, meta_path: &Path, coords: &[f64]) -> Result<Value> {
                     picks.push(json!({ "pixel": [u, v], "hit": false, "reason": "outside_tile" }));
                     continue;
                 };
-                if let std::collections::btree_map::Entry::Vacant(e) = scenes.entry(t.rev) {
+                let key = (t.rev, t.clip_box.map(|b| (b.min, b.max)));
+                if let std::collections::btree_map::Entry::Vacant(e) = scenes.entry(key) {
                     let man = ws.manifest(t.rev)?;
-                    let sc =
-                        RayScene::build(ws, man, filter.clone(), RenderMode::Smooth, None, None)?;
-                    e.insert(sc);
+                    let mut filter = filter.clone();
+                    filter.clip_box = t.clip_box.or(filter.clip_box);
+                    e.insert(RayScene::build(
+                        ws,
+                        man,
+                        filter,
+                        RenderMode::Smooth,
+                        None,
+                        None,
+                    )?);
                 }
-                let sc = &scenes[&t.rev];
+                let sc = &scenes[&key];
                 let lu = u - f64::from(t.viewport[0]);
                 let lv = v - f64::from(t.viewport[1]);
                 let (ro, rd) = t.camera.pixel_to_ray(lu, lv);

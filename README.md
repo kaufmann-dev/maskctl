@@ -13,6 +13,7 @@ See [AGENTS.md](AGENTS.md) for the complete LLM operating manual, recipes, and `
 - **Path tests**: check whether two places are connected, how wide the way is, where it is narrowest, and whether it is the only one.
 - **Hole-safe edits**: `--keep-topology` keeps smoothing and carving from piercing thin walls or closing small openings.
 - **Small openings**: list every hole and leak up to a given width, with the source image's values at each one.
+- **Edit review**: `diff A B --spots` lists the places an edit changed most and draws each one before and after, even inside closed objects.
 - **Saved checks**: record what must stay true (sealed walls, open passages, untouched labels, single pieces, no contact) and re-test it after every edit.
 - **Visual-first LLM fast loops**: every editing command supports `--preview`, parallel `--sweep param=v1,v2,v3` (one A/B/C/D comparison sheet + instant `commit-preview`), and inline `--verify` before/after sheets.
 - **Quantization-free SDF `pipeline` + sandboxed `exec` bridge**: chain multiple continuous `f32` SDF transforms with a single final quantization, or run any ad-hoc Python/NumPy script on a cropped padded ROI `.npy` (and optional `--with-sdf`) under full label protection, claim, edit-lock, and revision-history guarantees.
