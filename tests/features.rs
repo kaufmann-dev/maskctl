@@ -1323,3 +1323,96 @@ fn openings_and_checks_compare_with_an_earlier_revision() {
         "{v}"
     );
 }
+
+fn write_image(path: &Path, shape: [usize; 3], value: impl Fn(usize, usize, usize) -> f32) {
+    let [nx, ny, nz] = shape;
+    let mut bytes = format!(
+        "NRRD0004\ntype: float\ndimension: 3\nsizes: {nx} {ny} {nz}\nendian: little\n\
+         encoding: raw\nspace: right-anterior-superior\n\
+         space directions: (0.5,0,0) (0,0.5,0) (0,0,1)\nspace origin: (0,0,0)\n\n"
+    )
+    .into_bytes();
+    for i in 0..nx * ny * nz {
+        bytes.extend(value(i % nx, i / nx % ny, i / (nx * ny)).to_le_bytes());
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn scan_unwalled_finds_the_hole_in_a_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    // A round shell in flat voxels. Rev 1 has a hole of 2 mm radius on its +x side.
+    let (dims, spacing) = ([44u32, 44, 22], [0.5, 0.5, 1.0]);
+    let from_center = |x: u32, y: u32, z: u32| {
+        [(x, 22.0, 0.5), (y, 22.0, 0.5), (z, 11.0, 1.0)].map(|(v, c, s)| (f64::from(v) - c) * s)
+    };
+    let radius = |p: [f64; 3]| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+    let shell = |x, y, z| u8::from((5.0..6.5).contains(&radius(from_center(x, y, z))));
+    let ws = workspace_at(dir.path(), dims, spacing, shell);
+
+    // Empty inside with a thin film across, filled outside, blurred in between.
+    let img = dir.path().join("ref.nrrd");
+    write_image(&img, dims.map(|d| d as usize), |x, y, z| {
+        let r = radius(from_center(x as u32, y as u32, z as u32));
+        match r {
+            r if r < 5.0 && x == 16 => 100.0,
+            r if r < 5.6 => -900.0,
+            r if r < 6.1 => -400.0,
+            _ => 100.0,
+        }
+    });
+    ok(&ws, &["image", "add", "ref", img.to_str().unwrap()]);
+    let base = ["scan", "unwalled", "--image", "ref"];
+    let ranges = ["--range-a", "-1000", "-800", "--range-b", "0", "200"];
+    let scan = |extra: &[&str]| ok(&ws, &[&base[..], &ranges, extra].concat());
+    assert_eq!(scan(&[])["total_found"], 0);
+
+    let hole = dir.path().join("hole.npy");
+    let coords: Vec<[i32; 3]> = (0..dims[2])
+        .flat_map(|z| (0..dims[1]).flat_map(move |y| (0..dims[0]).map(move |x| [x, y, z])))
+        .filter(|&[x, y, z]| {
+            let p = from_center(x, y, z);
+            shell(x, y, z) == 1 && p[0] > 0.0 && p[1].hypot(p[2]) < 2.0
+        })
+        .map(|v| v.map(|c| c as i32))
+        .collect();
+    write_coords(&hole, &coords);
+    let hole = hole.to_str().unwrap();
+    ok(&ws, &["sculpt", "--erase-voxels", hole, "--label", "1"]);
+
+    let v = scan(&[]);
+    assert_eq!(v["total_found"], 1, "{v}");
+    let place = &v["items"][0];
+    assert_eq!(place["selection"], "scan.unwalled.1");
+    assert_eq!(place["metrics"]["at_image_border"], false);
+    let c: Vec<f64> = serde_json::from_value(place["centroid"].clone()).unwrap();
+    assert!(
+        (32.0..36.0).contains(&c[0]) && (c[1] - 22.0).abs() < 1.0 && (c[2] - 11.0).abs() < 1.0,
+        "{c:?}"
+    );
+    // The film counts as soon as thin parts do, and a box looks at one place only.
+    assert!(scan(&["--min-thickness-mm", "0"])["total_found"].as_u64() > Some(1));
+    let far = ["--box", "0", "0", "0", "20", "43", "21"];
+    assert_eq!(scan(&far)["total_found"], 0);
+
+    // Labelling what was found closes the hole.
+    scan(&[]);
+    ok(
+        &ws,
+        &[
+            "labels",
+            "relabel",
+            "-s",
+            "scan.unwalled.1",
+            "--from",
+            "0",
+            "--to",
+            "1",
+        ],
+    );
+    assert_eq!(scan(&[])["total_found"], 0);
+
+    fails(&ws, &base, 2, "usage");
+    let overlap = ["--range-a", "-1000", "0", "--range-b", "0", "200"];
+    fails(&ws, &[&base[..], &overlap].concat(), 2, "usage");
+}

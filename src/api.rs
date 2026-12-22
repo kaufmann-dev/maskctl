@@ -17,6 +17,7 @@ use crate::analyze::path::{PathSpec, Space, find_path, path_json};
 use crate::analyze::report::build_qa_report;
 use crate::analyze::spots::{Spot, draw_spot, find_spots};
 use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
+use crate::analyze::unwalled::{Materials, scan_unwalled};
 use crate::analyze::{
     save_scan_selection, scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin,
 };
@@ -1665,6 +1666,8 @@ pub fn scan(
     max_radius_mm: Option<f64>,
     image: Option<&str>,
     against: Option<u64>,
+    ranges: [Option<[f32; 2]>; 2],
+    min_thickness_mm: Option<f64>,
     limit: usize,
     reference_rev: Option<u64>,
     out_dir: Option<&Path>,
@@ -1778,6 +1781,28 @@ pub fn scan(
             against,
             limit,
         )?)?),
+        "unwalled" => {
+            let (Some(image), [Some(a), Some(b)]) = (image, ranges) else {
+                return Err(MaskctlError::usage(
+                    "scan unwalled needs --image, --range-a, and --range-b",
+                ));
+            };
+            Ok(serde_json::to_value(scan_unwalled(
+                ws,
+                branch,
+                r,
+                &man,
+                labels.as_deref(),
+                roi_box,
+                Materials {
+                    image,
+                    a,
+                    b,
+                    min_thickness_mm,
+                },
+                limit,
+            )?)?)
+        }
         "contacts" => Ok(serde_json::to_value(scan_contacts(
             ws, branch, r, &man, roi_box, limit,
         )?)?),
@@ -1795,7 +1820,7 @@ pub fn scan(
             limit,
         )?)?),
         other => Err(MaskctlError::usage(format!(
-            "unknown scan kind {other:?}: use jumps, stairsteps, islands, cavities, thin, necks, openings, spikes, contacts, symmetry, or asymmetry"
+            "unknown scan kind {other:?}: use jumps, stairsteps, islands, cavities, thin, necks, openings, unwalled, spikes, contacts, symmetry, or asymmetry"
         ))),
     }
 }

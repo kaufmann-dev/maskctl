@@ -689,7 +689,7 @@ pub enum Commands {
     Selections,
 
     /// Unified diagnostics: omit KIND for full cached QA report (with optional --out qa/),
-    /// or pass jumps | stairsteps | islands | cavities | thin | necks | openings | spikes | contacts | symmetry | asymmetry
+    /// or pass jumps | stairsteps | islands | cavities | thin | necks | openings | unwalled | spikes | contacts | symmetry | asymmetry
     Scan {
         kind: Option<String>,
         #[arg(long)]
@@ -715,12 +715,23 @@ pub enum Commands {
         /// openings: widest opening reported, as `radius_mm` in `path` (default 2 voxels)
         #[arg(long)]
         max_radius_mm: Option<f64>,
-        /// openings: also report this reference image's values in, beside, and around each opening
+        /// openings: also report this reference image's values in, beside, and around each opening;
+        /// unwalled: the image to compare with
         #[arg(long, value_name = "NAME")]
         image: Option<String>,
         /// openings: list only openings that closed or opened since this revision, widest first
         #[arg(long, value_name = "REV")]
         against: Option<u64>,
+        /// unwalled: image values of the first material (inclusive); lists where it touches the second
+        /// with no label between them
+        #[arg(long, num_args = 2, value_names = ["LO", "HI"], allow_hyphen_values = true)]
+        range_a: Option<Vec<f32>>,
+        /// unwalled: image values of the second material
+        #[arg(long, num_args = 2, value_names = ["LO", "HI"], allow_hyphen_values = true)]
+        range_b: Option<Vec<f32>>,
+        /// unwalled: ignore parts of a material thinner than this, such as linings (default 3 voxels)
+        #[arg(long)]
+        min_thickness_mm: Option<f64>,
         /// islands: largest size counted as debris; necks: smallest piece reported (default 100)
         #[arg(long)]
         min_voxels: Option<u64>,
@@ -1935,6 +1946,9 @@ fn dispatch(cli: Cli) -> Result<Value> {
             max_radius_mm,
             image,
             against,
+            range_a,
+            range_b,
+            min_thickness_mm,
             min_voxels,
             limit,
             reference,
@@ -1961,6 +1975,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 max_radius_mm,
                 image.as_deref(),
                 against,
+                [range_a, range_b].map(|r| r.map(|v| [v[0], v[1]])),
+                min_thickness_mm,
                 limit,
                 reference,
                 out.as_deref(),

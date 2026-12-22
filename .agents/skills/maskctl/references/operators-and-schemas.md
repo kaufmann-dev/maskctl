@@ -55,6 +55,7 @@ to write `report.json` and `report.md`). Pass a `KIND` to save selections
 | `spikes` (`spurs`, `pinches`) | 1-voxel protruding spurs and 2×2 diagonal checkerboard pinches                                                                           |
 | `necks`                       | Pieces a cut of `--max-area-mm2 A` would free, from `--min-voxels 100` up; use `--box` on large volumes                                  |
 | `openings`                    | Holes, channels and corner-only gaps up to `--max-radius-mm R`, narrowest first; `--image NAME` adds source values; dents are not listed |
+| `unwalled`                    | Two materials of `--image NAME`, given as `--range-a LO HI` and `--range-b LO HI`, that touch with no label between them, largest first  |
 | `contacts`                    | Pairs of distinct labels touching each other                                                                                             |
 | `symmetry`                    | Estimates whole-volume bilateral mid-sagittal plane (`plane.origin_voxel`, `normal_voxel`)                                               |
 | `asymmetry`                   | Regions with largest bilateral asymmetry relative to the symmetry plane                                                                  |
@@ -66,6 +67,15 @@ narrowest cross-section, so filling exactly those voxels closes it. Pass `--box`
 on large volumes. With `--against REV` only openings that closed or opened since
 that revision are listed, widest first, with `change` in their metrics and the
 counts in `summary.changes`; one that merely moved by up to two voxels is not.
+
+`unwalled` finds partitions and shells that are missing from the labels. Only
+unlabelled voxels count as material, and parts thinner than `--min-thickness-mm T`
+(default 3 voxels) are ignored, so raise `T` if a lining is listed. Two materials
+that belong together anywhere, such as the space around an object, form one large
+place. Labelling a selection separates the materials there
+(`labels relabel -s scan.unwalled.N --from 0 --to LABEL`). `at_image_border` marks
+places next to the end of the image or to missing values, where a wall may only be
+out of view.
 
 All targeted scans accept `--within SEL`, `--box X0 Y0 Z0 X1 Y1 Z1`,
 `-l/--labels`, `--limit 10`, and `--rev REV`.

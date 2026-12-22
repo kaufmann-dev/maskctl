@@ -8,6 +8,7 @@ pub mod path;
 pub mod report;
 pub mod spots;
 pub mod symmetry;
+pub mod unwalled;
 
 use std::collections::BTreeMap;
 

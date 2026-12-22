@@ -209,7 +209,7 @@ fn percentile(sorted: &[f32], q: f64) -> Option<f32> {
 }
 
 /// Voxels of `grid` that `labels` (default: any label) leave open.
-fn open_voxels(
+pub(super) fn open_voxels(
     ws: &Workspace,
     manifest: &RevisionManifest,
     labels: Option<&[u16]>,
