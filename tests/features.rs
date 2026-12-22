@@ -161,6 +161,49 @@ fn off_grid_image_is_resampled_and_uncovered_voxels_stay_no_data() {
     assert_eq!(ok(&ws, &["image", "list"])["images"], json!([]));
 }
 
+#[test]
+fn image_padding_is_only_dropped_where_it_reaches_the_border() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [9, 9, 9], |x, _, _| u8::from(x == 0));
+    // -1000 fills a one-voxel rim (padding) and one voxel in the middle (measured).
+    let mut bytes = b"NRRD0004\ntype: short\ndimension: 3\nsizes: 9 9 9\nendian: little\n\
+        encoding: raw\nspace: right-anterior-superior\n\
+        space directions: (0.5,0,0) (0,0.5,0) (0,0,0.5)\nspace origin: (0,0,0)\n\n"
+        .to_vec();
+    for i in 0..729 {
+        let p = [i % 9, i / 9 % 9, i / 81];
+        let rim = p.iter().any(|&v| v == 0 || v == 8);
+        bytes.extend((if rim || p == [4; 3] { -1000i16 } else { 50 }).to_le_bytes());
+    }
+    let img = dir.path().join("scan.nrrd");
+    std::fs::write(&img, bytes).unwrap();
+    let add = [
+        "image",
+        "add",
+        "scan",
+        img.to_str().unwrap(),
+        "--no-data",
+        "-1000",
+    ];
+    let v = ok(&ws, &add);
+    assert_eq!(
+        (&v["no_data_voxels"], &v["min"]),
+        (&json!(729 - 343), &json!(-1000.0))
+    );
+    let count = |lo: &str, hi: &str| {
+        ok(
+            &ws,
+            &["select", "s", "--image", "scan", "--intensity", lo, hi],
+        )["count"]
+            .as_u64()
+    };
+    assert_eq!(count("-2000", "2000"), Some(343));
+    assert_eq!(count("-1000", "-1000"), Some(1));
+    // The stored copy stays out of version control.
+    let ignore = std::fs::read_to_string(ws.join("images/.gitignore")).unwrap();
+    assert_eq!(ignore, "*\n");
+}
+
 /// 24×12×12 volume: a wall of `shell` at x = 10..=12 with an optional opening.
 fn walled(dir: &Path, hole: impl Fn(u32, u32, u32) -> bool) -> PathBuf {
     workspace(dir, [24, 12, 12], |x, y, z| {

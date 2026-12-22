@@ -1166,7 +1166,8 @@ pub enum ImageCmd {
     Add {
         name: String,
         file: PathBuf,
-        /// File value that means "not measured", e.g. padding outside a round field of view
+        /// Padding value, e.g. outside a round field of view. Only voxels connected to the image's
+        /// border count as "not measured"; the same value further inside is kept
         #[arg(long, allow_hyphen_values = true)]
         no_data: Option<f32>,
     },

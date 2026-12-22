@@ -80,7 +80,8 @@ Never edit blindly. Follow this loop:
      Accepts signed/float `.nii(.gz)`, `.nrrd`, `.mha`, and grid-shaped `.npy`;
      alignment comes from the affines. Purple = no data there, so never read it
      as "dark". Pass `--no-data VALUE` to `image add` if the file pads with a
-     fixed value. `--compare REV` shows two revisions side by side.
+     fixed value; only padding connected to the image border is dropped. The
+     stored copy is kept out of git. `--compare REV` shows two revisions side by side.
    - **Look around inside a cavity**:
      `maskctl render --camera 140 90 60 --yaw 90 --pitch -10 --json` (yaw 0 =
      anterior, 90 = right; pitch 90 = superior), then `pick` on the result.

@@ -31,8 +31,11 @@ pub struct ImageMeta {
     pub added: String,
     pub geometry: VolumeGeometry,
     pixel_type: PixelType,
-    /// Value in the file that means "not measured" (e.g. padding outside a round field of view).
+    /// Padding value given on import, and how many voxels it marked as "not measured".
     pub no_data: Option<f32>,
+    pub no_data_voxels: u64,
+    /// Value that stands for "not measured" in the stored copy; `None` when that is `NaN`.
+    marker: Option<i16>,
     pub min: f32,
     pub max: f32,
 }
@@ -64,10 +67,45 @@ fn summary(meta: &ImageMeta, grid: &VolumeGeometry) -> Value {
         "dimensions": meta.geometry.dimensions,
         "spacing_mm": meta.geometry.spacing,
         "no_data": meta.no_data,
+        "no_data_voxels": meta.no_data_voxels,
         "min": meta.min,
         "max": meta.max,
         "covered_box": grid.world_bounds_to_voxel_box(lo, hi),
     })
+}
+
+/// Replace padding with `NaN`: voxels holding `value` that reach the image border through others
+/// like them. The same value deeper inside is a measurement.
+fn drop_padding(values: &mut [f32], dims: [usize; 3], value: f32) -> u64 {
+    let stride = [1, dims[0], dims[0] * dims[1]];
+    let mut stack = Vec::new();
+    let mut dropped = 0;
+    let mut drop_at = |i: usize, values: &mut [f32], stack: &mut Vec<usize>| {
+        if values[i] == value {
+            values[i] = f32::NAN;
+            dropped += 1;
+            stack.push(i);
+        }
+    };
+    let axes = |i: usize| [i % dims[0], i / dims[0] % dims[1], i / stride[2]];
+    for i in 0..values.len() {
+        let p = axes(i);
+        if (0..3).any(|a| p[a] == 0 || p[a] + 1 == dims[a]) {
+            drop_at(i, values, &mut stack);
+        }
+    }
+    while let Some(i) = stack.pop() {
+        let p = axes(i);
+        for a in 0..3 {
+            if p[a] > 0 {
+                drop_at(i - stride[a], values, &mut stack);
+            }
+            if p[a] + 1 < dims[a] {
+                drop_at(i + stride[a], values, &mut stack);
+            }
+        }
+    }
+    dropped
 }
 
 pub fn add_image(
@@ -81,7 +119,7 @@ pub fn add_image(
     let is_npy = file
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("npy"));
-    let (geometry, values) = if is_npy {
+    let (geometry, mut values) = if is_npy {
         let (shape, values) = read_npy_intensities(file)?;
         let want = grid.dimensions.map(|d| d as usize);
         if shape != want {
@@ -99,10 +137,12 @@ pub fn add_image(
             geometry.units, grid.units
         )));
     }
-    let measured = |v: f32| v.is_finite() && Some(v) != no_data;
+    let no_data_voxels = no_data.map_or(0, |v| {
+        drop_padding(&mut values, geometry.dimensions.map(|d| d as usize), v)
+    });
     let (min, max) = values
         .par_iter()
-        .filter(|v| measured(**v))
+        .filter(|v| v.is_finite())
         .fold(
             || (f32::INFINITY, f32::NEG_INFINITY),
             |(lo, hi), &v| (lo.min(v), hi.max(v)),
@@ -115,10 +155,14 @@ pub fn add_image(
         return Err(MaskctlError::usage("image has no measured voxels"));
     }
     let fits_i16 = |v: f32| v.fract() == 0.0 && (-32768.0..=32767.0).contains(&v);
-    let pixel_type = if values.par_iter().all(|&v| fits_i16(v)) {
-        PixelType::I16
-    } else {
-        PixelType::F32
+    let whole = values.par_iter().all(|&v| v.is_nan() || fits_i16(v));
+    // Whole numbers take half the space if one of them is free to stand for "not measured".
+    let marker = [i16::MIN, i16::MAX]
+        .into_iter()
+        .find(|&m| f32::from(m) < min || f32::from(m) > max);
+    let (pixel_type, marker) = match marker {
+        Some(m) if whole => (PixelType::I16, Some(m)),
+        _ => (PixelType::F32, None),
     };
     let meta = ImageMeta {
         name: name.to_string(),
@@ -130,6 +174,8 @@ pub fn add_image(
         geometry,
         pixel_type,
         no_data,
+        no_data_voxels,
+        marker,
         min,
         max,
     };
@@ -140,6 +186,8 @@ pub fn add_image(
         ));
     }
 
+    // The source may be private, and a workspace is often under version control.
+    fs::write(ws.images_dir().join(".gitignore"), "*\n")?;
     let (meta_path, raw_path) = paths(ws, name);
     let mut tmp = tempfile::Builder::new()
         .prefix(".tmp-image-")
@@ -148,7 +196,14 @@ pub fn add_image(
         let mut w = BufWriter::with_capacity(1 << 20, tmp.as_file_mut());
         for &v in &values {
             match pixel_type {
-                PixelType::I16 => w.write_all(&(v as i16).to_le_bytes())?,
+                PixelType::I16 => {
+                    let v = if v.is_nan() {
+                        marker.unwrap_or(0)
+                    } else {
+                        v as i16
+                    };
+                    w.write_all(&v.to_le_bytes())?;
+                }
                 PixelType::F32 => w.write_all(&v.to_le_bytes())?,
             }
         }
@@ -206,21 +261,21 @@ fn read_planes(ws: &Workspace, meta: &ImageMeta, z0: usize, z1: usize) -> Result
     f.seek(SeekFrom::Start((nx * ny * z0 * size) as u64))?;
     let mut raw = vec![0u8; nx * ny * (z1 - z0 + 1) * size];
     f.read_exact(&mut raw)?;
-    let clean = |v: f32| {
-        if Some(v) == meta.no_data { f32::NAN } else { v }
-    };
     let values = match meta.pixel_type {
         PixelType::I16 => raw
             .as_chunks::<2>()
             .0
             .par_iter()
-            .map(|&b| clean(f32::from(i16::from_le_bytes(b))))
+            .map(|&b| match i16::from_le_bytes(b) {
+                v if Some(v) == meta.marker => f32::NAN,
+                v => f32::from(v),
+            })
             .collect(),
         PixelType::F32 => raw
             .as_chunks::<4>()
             .0
             .par_iter()
-            .map(|&b| clean(f32::from_le_bytes(b)))
+            .map(|&b| f32::from_le_bytes(b))
             .collect(),
     };
     Ok(Planes { z0, values })
