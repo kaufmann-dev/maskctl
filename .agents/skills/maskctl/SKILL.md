@@ -151,7 +151,11 @@ Never edit blindly. Follow this loop:
    - Protect everything else globally with
      `maskctl lock --max-deviation-mm 2.0 --protect-label core --json`
      (clear with `maskctl lock --off --json`), and add per-edit
-     `--preserve-connectivity` or `--guard-min-thickness-mm` where needed.
+     `--keep-topology` or `--guard-min-thickness-mm` where needed.
+   - `--keep-topology` skips every voxel change that would open or close a hole,
+     split a piece, or join two, and reports the count as `held_back`. Use it
+     when smoothing near thin walls or small openings. It does not protect an
+     opening's *width*: pair it with `check add ... --min-radius-mm`.
    - Verify with `maskctl diff 0 <head> --json` and
      `maskctl scan --reference 0 --out qa/ --json`.
    - Export atomically (preserving affine + Caret XML `LabelTable`):

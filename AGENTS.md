@@ -27,7 +27,7 @@ You inspect and edit binary and multi-label 3D volumes (`.nii`, `.nii.gz`, `.nrr
      maskctl commit-preview <preview_id> --verify --json
      ```
    - Say why with `-m "..."` on any command that commits (or on its `--preview`); `maskctl log --json` shows it as `message`.
-7. **Default Safety**: Editing label `L` ONLY modifies transitions between `0` (background) and `L` unless `--overwrite-labels` or `--overwrite-all` is passed. Set `maskctl lock --max-deviation-mm 2.0 --protect-label core` to guard everything else.
+7. **Default Safety**: Editing label `L` ONLY modifies transitions between `0` (background) and `L` unless `--overwrite-labels` or `--overwrite-all` is passed. Set `maskctl lock --max-deviation-mm 2.0 --protect-label core` to guard everything else. Add `--keep-topology` to any reshaping command so it cannot open or close a hole, split a piece, or join two (`held_back` counts the skipped voxels; openings can still get narrower).
 8. **Export**: `maskctl export part.npy --box X0 Y0 Z0 X1 Y1 Z1 --json` writes a raw array indexed `[x, y, z]` for scripts (`origin_voxel` in the output is its offset). `maskctl export edited.nii.gz --json` writes the deliverable (atomic write + read-back verification, preserving affine and Caret XML label table). Extract surface meshes afterwards with `medsurface labelmap extract edited.nii.gz -o edited.stl`.
 
 ## Recipes for Common Requests

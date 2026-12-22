@@ -15,9 +15,7 @@ use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
 use crate::math::edt::sdf_3d;
 use crate::ops::destep::{DestepParams, destep_sdf};
-use crate::ops::harness::{
-    EditOptions, check_structural_guards, finalize_edit, merge_binary_edit, resolve_edit_scope,
-};
+use crate::ops::harness::{EditOptions, finalize_edit, resolve_edit_scope, settle_binary_edit};
 use crate::ops::sharpen::{SharpenMode, SharpenParams, sharpen_sdf};
 use crate::ops::smooth::{SmoothMethod, SmoothParams, smooth_sdf};
 use crate::ops::straighten::{
@@ -401,21 +399,7 @@ pub fn run_pipeline(
     }
 
     let new_fg: Vec<bool> = phi.par_iter().map(|&v| v <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, opts)?;
     let mut final_opts = opts.clone();
     if final_opts.render_only_labels.is_none() && ws.config()?.labels.len() > 1 {
         final_opts.render_only_labels = Some(vec![scope.target_label]);

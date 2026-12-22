@@ -771,6 +771,87 @@ fn openings_lists_passages_but_not_dents_or_wide_holes() {
 }
 
 #[test]
+fn keep_topology_smooths_a_perforated_plate_without_changing_its_holes() {
+    // A rough 2-voxel plate with a 1-voxel hole, a 2x2 hole, and a corner-only leak.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [20, 40, 40], |x, y, z| {
+        let hole = (y, z) == (8, 8)
+            || ((20..=21).contains(&y) && (20..=21).contains(&z))
+            || (z == 30 && y == if x == 9 { 10 } else { 11 });
+        let bump = x == 11 && (y * 7 + z * 3) % 5 == 0;
+        u8::from(
+            ((9..=10).contains(&x) || bump)
+                && (3..=36).contains(&y)
+                && (3..=36).contains(&z)
+                && !hole,
+        )
+    });
+    let openings = |rev: &str| {
+        let v = ok(
+            &ws,
+            &["scan", "openings", "--max-radius-mm", "1.5", "--rev", rev],
+        );
+        v["total_found"].as_u64().unwrap()
+    };
+    assert_eq!(openings("0"), 3);
+    let smooth = [
+        "smooth",
+        "--label",
+        "shell",
+        "--method",
+        "gaussian",
+        "--sigma-mm",
+        "0.8",
+        "--min-thickness-mm",
+        "0",
+    ];
+    // Without the option the same edit does change the holes, so the test means something.
+    let free = ok(&ws, &smooth);
+    assert_eq!(free["held_back"], json!(null));
+    assert_ne!(openings("1"), 3);
+    ok(&ws, &["undo"]);
+
+    // An exact list is refused as a whole: the first voxel would plug the small hole.
+    let list = dir.path().join("list.npy");
+    write_coords(&list, &[[9, 8, 8], [10, 8, 8], [8, 15, 15]]);
+    let sculpt = [
+        "sculpt",
+        "--label",
+        "shell",
+        "--paint-voxels",
+        list.to_str().unwrap(),
+        "--keep-topology",
+    ];
+    fails(&ws, &sculpt, 3, "topology_changed");
+    write_coords(&list, &[[8, 15, 15], [7, 15, 15]]);
+    let v = ok(&ws, &sculpt);
+    assert_eq!(
+        (&v["changed_voxels"], &v["held_back"]),
+        (&json!(2), &json!(0))
+    );
+    ok(&ws, &["undo"]);
+
+    let sweep = ok(
+        &ws,
+        &[
+            &smooth[..],
+            &["--keep-topology", "--sweep", "sigma_mm=0.8,1.2"],
+        ]
+        .concat(),
+    );
+    let tried = sweep["candidates"].as_array().unwrap();
+    assert!(
+        tried.iter().all(|c| c["held_back"].as_u64().unwrap() > 0),
+        "{sweep}"
+    );
+    let id = tried[0]["preview_id"].as_str().unwrap();
+    let rev = ok(&ws, &["commit-preview", id])["revision"].to_string();
+    assert_eq!(openings(&rev), 3);
+    let pieces = ok(&ws, &["scan", "islands"]);
+    assert_eq!(pieces["total_found"], 1);
+}
+
+#[test]
 fn free_camera_looks_where_told_and_pick_agrees() {
     // A closed room with a `core` patch in the middle of three walls.
     let dir = tempfile::tempdir().unwrap();

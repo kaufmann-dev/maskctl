@@ -96,9 +96,11 @@ pub struct CommonEditArgs {
     #[arg(long)]
     pub overwrite_all: bool,
 
-    /// Reject if the edit splits the target label into more connected components inside the ROI
+    /// Skip every voxel change that would open or close a hole, split a piece, or join two, corner
+    /// contacts included. Reports the number skipped as `held_back`; exact voxel lists are refused
+    /// as a whole instead
     #[arg(long)]
-    pub preserve_connectivity: bool,
+    pub keep_topology: bool,
 
     /// Reject if the edit thins any foreground wall below this thickness (mm)
     #[arg(long)]
@@ -139,7 +141,7 @@ impl CommonEditArgs {
             preview: self.preview,
             verify: self.verify,
             write_policy,
-            preserve_connectivity: self.preserve_connectivity,
+            keep_topology: self.keep_topology,
             min_thickness_guard_mm: self.guard_min_thickness_mm,
             verify_mode: RenderMode::Smooth,
             preview_slice_axis,

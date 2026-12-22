@@ -34,8 +34,8 @@ use crate::ops::dejump::{DejumpParams, dejump_mask};
 use crate::ops::destep::{DestepParams, destep_sdf};
 use crate::ops::exec::run_exec;
 use crate::ops::harness::{
-    EditOptions, check_structural_guards, commit_preview, finalize_edit, merge_binary_edit,
-    parse_sweep_spec, resolve_edit_scope, run_parameter_sweep,
+    EditOptions, commit_preview, finalize_edit, hold_topology, parse_sweep_spec,
+    resolve_edit_scope, run_parameter_sweep, settle_binary_edit, settle_edit,
 };
 use crate::ops::labels::{
     create_label, merge_or_delete_label, relabel_selection, rename_label, separate_label,
@@ -1922,20 +1922,14 @@ pub fn destep(
                     &p,
                 );
                 let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
+                let (new_roi, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 let committed_fg: Vec<bool> = new_roi
                     .data
                     .iter()
                     .map(|&lbl| lbl == scope.target_label)
                     .collect();
                 let (stair_after, _, _) = compute_stairstep_map(&committed_fg, sz, p.axis, 3);
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
                 let metrics = json!({
                     "stairstep_before": stair_before,
                     "stairstep_after": stair_after,
@@ -1961,27 +1955,14 @@ pub fn destep(
         &params,
     );
     let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
+    let (new_roi, next_man, stats) =
+        settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     let committed_fg: Vec<bool> = new_roi
         .data
         .iter()
         .map(|&lbl| lbl == scope.target_label)
         .collect();
     let (stair_after, _, _) = compute_stairstep_map(&committed_fg, sz, params.axis, 3);
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
     finalize_edit(
         ws,
         branch,
@@ -2089,14 +2070,8 @@ pub fn dejump(
                     }
                 }
                 let (new_fg, m) = dejump_mask(&fg_orig, &write_active, sz, sp, &p);
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                let (_, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 let sub = format!(
                     "j:{}->{} dv:{}",
                     m.jumps_before, m.jumps_after, stats.changed_voxels
@@ -2112,21 +2087,7 @@ pub fn dejump(
 
     let write_active = scope.writable_mask((params.max_shift_mm.abs() / min_sp).ceil() + 2.0);
     let (new_fg, metrics) = dejump_mask(&fg_orig, &write_active, sz, sp, &params);
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2225,14 +2186,8 @@ pub fn smooth(
                 }
                 let out_phi = smooth_sdf(&phi_orig, &fg_orig, &write_active, sz, sp, &p);
                 let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                let (_, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 Ok((
                     next_man,
                     stats.clone(),
@@ -2247,21 +2202,7 @@ pub fn smooth(
     let write_active = scope.writable_mask((params.max_shift_mm.abs() / min_sp).ceil() + 2.0);
     let out_phi = smooth_sdf(&phi_orig, &fg_orig, &write_active, sz, sp, &params);
     let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2351,14 +2292,8 @@ pub fn sharpen(
                 }
                 let out_phi = sharpen_sdf(&phi_orig, &fg_orig, &write_active, sz, sp, &p);
                 let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                let (_, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 Ok((
                     next_man,
                     stats.clone(),
@@ -2372,21 +2307,7 @@ pub fn sharpen(
 
     let out_phi = sharpen_sdf(&phi_orig, &fg_orig, &write_active, sz, sp, &params);
     let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2512,14 +2433,8 @@ pub fn straighten(
                     &p,
                 );
                 let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                let (_, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 let sub = format!(
                     "dev:{:.2}->{:.2}mm",
                     m.mean_deviation_before_mm, m.mean_deviation_after_mm
@@ -2543,21 +2458,7 @@ pub fn straighten(
         &params,
     );
     let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2658,21 +2559,7 @@ pub fn warp(
     };
 
     let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2739,14 +2626,7 @@ pub fn sculpt(
         &opts.write_policy,
         prims,
     )?;
-    check_structural_guards(
-        &old_roi,
-        &new_roi,
-        default_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_edit(ws, &man, &old_roi, new_roi, default_label, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2804,11 +2684,23 @@ pub fn sculpt_voxels(
         &opts.write_policy,
         lists,
     )?;
+    if opts.keep_topology {
+        let held = hold_topology(ws, &man, &old_roi, &mut new_roi.clone())?;
+        if let Some(example) = held.first() {
+            return Err(MaskctlError::rejected(
+                "topology_changed",
+                format!(
+                    "{} listed voxels would open or close a hole, split a piece, or join two (e.g. {example:?}); nothing modified",
+                    held.len()
+                ),
+                json!({ "held_back": held.len(), "example": example }),
+            ));
+        }
+    }
     if opts.render_only_labels.is_none() && ws.config()?.labels.len() > 1 {
         opts.render_only_labels = Some(vec![label]);
     }
-    check_structural_guards(&old_roi, &new_roi, label, man.geometry.spacing, &opts)?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_edit(ws, &man, &old_roi, new_roi, label, &opts)?;
     let (paint, erase) = (lists.paint.len(), lists.erase.len());
     finalize_edit(
         ws,
@@ -2884,14 +2776,7 @@ pub fn clean(
         opts.render_only_labels = Some(vec![scope.target_label]);
     }
     let (new_fg, metrics) = clean_mask(&fg_orig, &write_active, sz, sp, &params);
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -2973,14 +2858,8 @@ pub fn morph(
             opts.render_only_labels.as_deref(),
             |v| {
                 let new_fg = morph_mask(&fg_orig, sz, sp, op, v as f32);
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                let (_, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 Ok((
                     next_man,
                     stats.clone(),
@@ -2994,21 +2873,7 @@ pub fn morph(
 
     let write_active = scope.writable_mask((radius_mm / min_sp).ceil() + 2.0);
     let new_fg = morph_mask(&fg_orig, sz, sp, op, radius_mm);
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,
@@ -3349,14 +3214,8 @@ pub fn blend_seam(
                     &p,
                 );
                 let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-                let new_roi = merge_binary_edit(
-                    &scope.roi,
-                    &new_fg,
-                    &write_active,
-                    scope.target_label,
-                    &opts.write_policy,
-                );
-                let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+                let (_, next_man, stats) =
+                    settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
                 Ok((
                     next_man,
                     stats.clone(),
@@ -3379,21 +3238,7 @@ pub fn blend_seam(
         &params,
     );
     let new_fg: Vec<bool> = out_phi.iter().map(|&x| x <= 0.0).collect();
-    let new_roi = merge_binary_edit(
-        &scope.roi,
-        &new_fg,
-        &write_active,
-        scope.target_label,
-        &opts.write_policy,
-    );
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        &opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) = settle_binary_edit(ws, &man, &scope, &new_fg, &write_active, &opts)?;
     finalize_edit(
         ws,
         branch,

@@ -207,7 +207,8 @@ pub fn scan_openings(
     let geom = &manifest.geometry;
     let unit = geom.spacing.iter().copied().fold(f64::INFINITY, f64::min);
     let max_radius = max_radius_mm.unwrap_or(2.0 * unit);
-    if max_radius.is_nan() || max_radius < unit {
+    // Spacings are often stored as f32, so 0.4 mm can read as 0.40000001.
+    if max_radius.is_nan() || max_radius < 0.999 * unit {
         return Err(MaskctlError::usage(format!(
             "--max-radius-mm must be at least one voxel ({unit:.3} mm)"
         )));
@@ -291,7 +292,7 @@ pub fn scan_openings(
         }
     }
     let none_closed = vec![false; open.len()];
-    let max_d2 = (max_radius / unit).powi(2) + 1e-3;
+    let max_d2 = (max_radius / unit).powi(2) + 0.01;
     let mut found: Vec<_> = kept
         .into_iter()
         .filter_map(|s| {

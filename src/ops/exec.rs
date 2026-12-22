@@ -16,8 +16,7 @@ use crate::geometry::VoxelBox;
 use crate::images::sample_image;
 use crate::math::edt::sdf_3d;
 use crate::ops::harness::{
-    EditOptions, WritePolicy, check_structural_guards, finalize_edit, merge_binary_edit,
-    resolve_edit_scope,
+    EditOptions, WritePolicy, finalize_edit, merge_binary_edit, resolve_edit_scope, settle_edit,
 };
 use crate::store::manifest::RoiVolume;
 use crate::store::workspace::Workspace;
@@ -261,15 +260,8 @@ pub fn run_exec(
             }),
         ));
     };
-
-    check_structural_guards(
-        &scope.roi,
-        &new_roi,
-        scope.target_label,
-        man.geometry.spacing,
-        opts,
-    )?;
-    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (_, next_man, stats) =
+        settle_edit(ws, &man, &scope.roi, new_roi, scope.target_label, opts)?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
     finalize_edit(

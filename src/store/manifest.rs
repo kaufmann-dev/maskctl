@@ -820,4 +820,7 @@ pub struct ChangeStats {
     pub changed_bbox: Option<VoxelBox>,
     pub label_deltas: BTreeMap<u16, i64>,
     pub touched_labels: Vec<u16>,
+    /// Changes undone by `--keep-topology`; `None` when it was not used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_back: Option<u64>,
 }

@@ -158,6 +158,7 @@ pub fn resample_volume(
         changed_bbox: next_man.foreground_bbox(),
         label_deltas: BTreeMap::new(),
         touched_labels: label_stats.keys().copied().collect(),
+        held_back: None,
     };
     let meta = ws.commit_manifest(
         branch,

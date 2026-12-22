@@ -15,7 +15,7 @@ use crate::geometry::{VolumeGeometry, VoxelBox, now_iso};
 use crate::lock::verify_lock;
 use crate::math::edt::{edt_3d_sq, sdf_3d};
 use crate::math::sdf::estimate_thickness_3d;
-use crate::math::topology::connected_components_3d;
+use crate::math::simple::keep_topology;
 use crate::render::camera::{direction_from_angles, fit_half_height, look_at};
 use crate::render::compose::{
     LegendEntry, RenderSidecar, Tile3D, compose_3d_sheet, compose_slice_sheet, save_with_sidecar,
@@ -42,7 +42,7 @@ pub struct EditOptions {
     pub preview: bool,
     pub verify: bool,
     pub write_policy: WritePolicy,
-    pub preserve_connectivity: bool,
+    pub keep_topology: bool,
     pub min_thickness_guard_mm: Option<f64>,
     pub verify_mode: RenderMode,
     /// Optional slice axis (`0=x, 1=y, 2=z`) for 2D preview/sweep renders.
@@ -58,7 +58,7 @@ impl Default for EditOptions {
             preview: false,
             verify: false,
             write_policy: WritePolicy::TargetOnly,
-            preserve_connectivity: false,
+            keep_topology: false,
             min_thickness_guard_mm: None,
             verify_mode: RenderMode::Smooth,
             preview_slice_axis: None,
@@ -391,8 +391,60 @@ pub fn merge_binary_edit(
     out
 }
 
-/// Check optional connectivity & thin-wall guards before committing.
-pub fn check_structural_guards(
+/// Undo changes that would alter how labels or background connect. Returns the voxels undone.
+pub fn hold_topology(
+    ws: &Workspace,
+    man: &RevisionManifest,
+    old_roi: &RoiVolume,
+    new_roi: &mut RoiVolume,
+) -> Result<Vec<[u32; 3]>> {
+    let wide = old_roi.bbox.padded(1, man.geometry.dimensions);
+    let around = man.load_roi(&ws.objects_dir(), wide)?;
+    let [nx, ny, _] = old_roi.size();
+    Ok(keep_topology(&around, old_roi, new_roi)
+        .into_iter()
+        .map(|i| {
+            let p = [i % nx, i / nx % ny, i / (nx * ny)];
+            std::array::from_fn(|a| old_roi.bbox.min[a] + p[a] as u32)
+        })
+        .collect())
+}
+
+/// Turn edited voxels into a new manifest under the edit's topology and thickness rules.
+pub fn settle_edit(
+    ws: &Workspace,
+    man: &RevisionManifest,
+    old_roi: &RoiVolume,
+    mut new_roi: RoiVolume,
+    target_label: u16,
+    opts: &EditOptions,
+) -> Result<(RoiVolume, RevisionManifest, ChangeStats)> {
+    let held_back = if opts.keep_topology {
+        Some(hold_topology(ws, man, old_roi, &mut new_roi)?.len() as u64)
+    } else {
+        None
+    };
+    check_thickness(old_roi, &new_roi, target_label, man.geometry.spacing, opts)?;
+    let (next, mut stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    stats.held_back = held_back;
+    Ok((new_roi, next, stats))
+}
+
+/// `settle_edit` for a new foreground mask of the scope's target label.
+pub fn settle_binary_edit(
+    ws: &Workspace,
+    man: &RevisionManifest,
+    scope: &ResolvedEditScope,
+    new_fg: &[bool],
+    active: &[bool],
+    opts: &EditOptions,
+) -> Result<(RoiVolume, RevisionManifest, ChangeStats)> {
+    let label = scope.target_label;
+    let new_roi = merge_binary_edit(&scope.roi, new_fg, active, label, &opts.write_policy);
+    settle_edit(ws, man, &scope.roi, new_roi, label, opts)
+}
+
+fn check_thickness(
     old_roi: &RoiVolume,
     new_roi: &RoiVolume,
     target_label: u16,
@@ -400,26 +452,6 @@ pub fn check_structural_guards(
     opts: &EditOptions,
 ) -> Result<()> {
     let sz = old_roi.size();
-    if opts.preserve_connectivity {
-        let old_fg: Vec<bool> = old_roi.data.iter().map(|&v| v == target_label).collect();
-        let new_fg: Vec<bool> = new_roi.data.iter().map(|&v| v == target_label).collect();
-        let (_, old_cc) = connected_components_3d(&old_fg, sz, false);
-        let (_, new_cc) = connected_components_3d(&new_fg, sz, false);
-        if new_cc.len() > old_cc.len() {
-            return Err(MaskctlError::rejected(
-                "connectivity_broken",
-                format!(
-                    "edit would split label {target_label} from {} to {} components inside ROI (pass without --preserve-connectivity to allow)",
-                    old_cc.len(),
-                    new_cc.len()
-                ),
-                json!({
-                    "components_before": old_cc.len(),
-                    "components_after": new_cc.len(),
-                }),
-            ));
-        }
-    }
     if let Some(min_mm) = opts.min_thickness_guard_mm {
         let sp = [spacing[0] as f32, spacing[1] as f32, spacing[2] as f32];
         let old_fg: Vec<bool> = old_roi.data.iter().map(|&v| v == target_label).collect();
@@ -466,7 +498,7 @@ pub fn finalize_edit(
         return Err(MaskctlError::rejected(
             "no_change",
             format!("{command} produced 0 changed voxels; nothing committed"),
-            json!({ "metrics": metrics }),
+            json!({ "metrics": metrics, "held_back": stats.held_back }),
         ));
     }
 
@@ -528,6 +560,7 @@ pub fn finalize_edit(
             "added": stats.added,
             "removed": stats.removed,
             "relabeled": stats.relabeled,
+            "held_back": stats.held_back,
             "volume_delta_mm3": vol_delta,
             "max_surface_shift_mm": max_shift_mm,
             "changed_bbox": stats.changed_bbox,
@@ -560,6 +593,7 @@ pub fn finalize_edit(
         "added": stats.added,
         "removed": stats.removed,
         "relabeled": stats.relabeled,
+        "held_back": stats.held_back,
         "volume_delta_mm3": vol_delta,
         "max_surface_shift_mm": max_shift_mm,
         "changed_bbox": stats.changed_bbox,
@@ -764,6 +798,7 @@ where
             "changed_voxels": stats.changed_voxels,
             "added": stats.added,
             "removed": stats.removed,
+            "held_back": stats.held_back,
             "metrics": metrics,
             "commit_cmd": format!("maskctl commit-preview {pid}"),
         }));
