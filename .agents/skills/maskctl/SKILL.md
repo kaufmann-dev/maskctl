@@ -91,18 +91,25 @@ Never edit blindly. Follow this loop:
      Runs through background unless `--through LABELS` says otherwise. Returns
      `connected`, `radius_vox`, `narrowest_voxel`, and saves the way as
      selection `path.route`. `--connectivity 26` also finds corner-only leaks;
-     `--block SEL` plugs a known opening. With `--box`, check `leaves_box`
-     before calling something sealed: `true` means a detour outside is possible.
+     `--block SEL` plugs a known opening and `--within SEL` limits the search.
+     - It takes the *widest* way. `only_way: false` means another opening also
+       connects the places; `null` means the narrowest point is not enclosed.
+       Name the opening you mean with `--via X Y Z` (a voxel inside it,
+       repeatable): the way must then cross it from one side to the other.
+     - With `--box` and no connection, `leaves_box: true` means it is sealed
+       only inside the box; a detour outside is possible.
    - **Keep it true**: save what later edits must not break, then re-test all of it
      with one command (exit 3 if anything fails):
      ```sh
-     maskctl check add passage connected --from 20 60 60 --to 90 60 60 --min-radius-mm 1.0
+     maskctl check add passage connected --from 20 60 60 --to 90 60 60 --via 55 60 60 --min-radius-mm 1.0
      maskctl check add wall separated --from 120 80 60 --to 160 80 60 --connectivity 26
      maskctl check add core-kept label-unchanged --labels core --since 0
      maskctl check add one-piece max-components --labels shell --max 1
      maskctl check add covered no-contact --a core --b 0
      maskctl check run --json
      ```
+     Read `warnings` when adding `connected` checks: they name checks that would
+     still pass with the intended opening closed or pinched.
    - **Exact 3D pixel → voxel unprojection**: `maskctl pick <meta.json> U V [U V ...] --json`
      returns `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`,
      `face_normal`, and `smooth_normal`.

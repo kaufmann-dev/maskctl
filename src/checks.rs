@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::analyze::diff::diff_revisions;
-use crate::analyze::path::{PathSpec, find_path, path_json};
+use crate::analyze::path::{PathSpec, Space, find_path, path_json};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
 use crate::math::topology::connected_components_3d;
@@ -59,12 +59,50 @@ pub fn add_check(ws: &Workspace, branch: &str, name: &str, check: Check) -> Resu
     check_ref_name(name, "check")?;
     let rev = ws.resolve_rev(branch, None)?;
     let (passed, details) = evaluate(ws, branch, rev, &check)?;
+    let warnings = weak_spots(&check, &details);
     ws.with_lock(|| {
         let mut all = load(ws)?;
         all.insert(name.to_string(), check);
         write_json_atomic(&ws.checks_path(), &all)
     })?;
-    Ok(json!({ "added": name, "revision": rev, "passed": passed, "details": details }))
+    Ok(json!({
+        "added": name,
+        "revision": rev,
+        "passed": passed,
+        "details": details,
+        "warnings": warnings,
+    }))
+}
+
+/// Ways in which a new check could keep passing although the opening it is meant for is damaged.
+fn weak_spots(check: &Check, details: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Check::Connected {
+        path,
+        min_radius_mm,
+    } = check
+    {
+        if path.via.is_empty() && details["only_way"].is_null() && details["radius_mm"].is_number()
+        {
+            out.push(format!(
+                "the narrowest point {} is not in an opening closed all around, so this check may not test the opening you mean; name it with --via",
+                details["narrowest_voxel"]
+            ));
+        }
+        if details["only_way"] == false && path.via.is_empty() {
+            out.push(format!(
+                "another opening also connects these places, so this check passes even if the one at {} closes; name the opening with --via or limit the search with --within",
+                details["narrowest_voxel"]
+            ));
+        }
+        if min_radius_mm.is_none() && details["radius_mm"].is_number() {
+            out.push(format!(
+                "no --min-radius-mm: a much narrower opening would still pass; it is {:.2} mm now",
+                details["radius_mm"].as_f64().unwrap_or_default()
+            ));
+        }
+    }
+    out
 }
 
 pub fn list_checks(ws: &Workspace) -> Result<Value> {
@@ -135,7 +173,7 @@ fn evaluate(ws: &Workspace, branch: &str, rev: u64, check: &Check) -> Result<(bo
             path,
             min_radius_mm,
         } => {
-            let res = find_path(ws, branch, &man, path)?;
+            let res = find_path(ws, branch, &man, path, Space::Labels)?;
             // A route without any solid voxel in range is wider than any limit.
             let passed = res.route.as_ref().is_some_and(|r| {
                 min_radius_mm.is_none_or(|min| r.radius_mm.is_none_or(|got| got + 1e-6 >= min))
@@ -143,7 +181,7 @@ fn evaluate(ws: &Workspace, branch: &str, rev: u64, check: &Check) -> Result<(bo
             Ok((passed, path_json(&man, &res)))
         }
         Check::Separated { path } => {
-            let res = find_path(ws, branch, &man, path)?;
+            let res = find_path(ws, branch, &man, path, Space::Labels)?;
             Ok((res.route.is_none(), path_json(&man, &res)))
         }
         Check::LabelUnchanged { labels, since } => {

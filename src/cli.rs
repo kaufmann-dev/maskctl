@@ -4,7 +4,7 @@
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand, ValueEnum};
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
 
 use crate::analyze::path::{Endpoint, PathSpec};
@@ -157,12 +157,19 @@ pub struct PathArgs {
     /// End: voxel X Y Z, or a selection name
     #[arg(long, num_args = 1..=3, required = true, value_names = ["X|SELECTION", "Y", "Z"])]
     pub to: Vec<String>,
+    /// Opening the way must cross from one side to the other: a voxel in it, or a selection.
+    /// Repeat for several, in order
+    #[arg(long, num_args = 1..=3, action = ArgAction::Append, value_names = ["X|SELECTION", "Y", "Z"])]
+    pub via: Vec<String>,
     /// Labels the way may run through, comma-separated (0 = background)
     #[arg(long, default_value = "0")]
     pub through: String,
     /// Search only this voxel box: X0 Y0 Z0 X1 Y1 Z1 (much faster than the whole volume)
     #[arg(long, num_args = 6, value_names = ["X0", "Y0", "Z0", "X1", "Y1", "Z1"])]
     pub r#box: Option<Vec<u32>>,
+    /// Stay inside this selection
+    #[arg(long, value_name = "SELECTION")]
+    pub within: Option<String>,
     /// Treat this selection as solid, e.g. to plug a known opening
     #[arg(long, value_name = "SELECTION")]
     pub block: Option<String>,
@@ -176,6 +183,8 @@ impl PathArgs {
         Ok(PathSpec {
             from: parse_endpoint(&self.from)?,
             to: parse_endpoint(&self.to)?,
+            via: parse_endpoints(&self.via)?,
+            within: self.within.clone(),
             through: ws.resolve_label_list(&self.through)?,
             bbox: parse_box(self.r#box.as_deref())?,
             block: self.block.clone(),
@@ -196,9 +205,29 @@ fn parse_endpoint(v: &[String]) -> Result<Endpoint> {
             Ok(Endpoint::Voxel([n(x)?, n(y)?, n(z)?]))
         }
         _ => Err(MaskctlError::usage(
-            "--from and --to take X Y Z or one selection name",
+            "--from, --to and --via take X Y Z or one selection name",
         )),
     }
+}
+
+/// Split a flat list into places: a number starts X Y Z, anything else is a selection name.
+fn parse_endpoints(mut v: &[String]) -> Result<Vec<Endpoint>> {
+    let mut out = Vec::new();
+    while let Some(first) = v.first() {
+        let n = if first.parse::<u32>().is_ok() {
+            3.min(v.len())
+        } else {
+            1
+        };
+        if n == 2 || (n == 1 && first.parse::<u32>().is_ok()) {
+            return Err(MaskctlError::usage(
+                "--via takes X Y Z or one selection name",
+            ));
+        }
+        out.push(parse_endpoint(&v[..n])?);
+        v = &v[n..];
+    }
+    Ok(out)
 }
 
 fn parse_box(v: Option<&[u32]>) -> Result<Option<VoxelBox>> {

@@ -237,12 +237,102 @@ fn path_finds_leaks_and_measures_the_widest_way() {
         &[&LEFT_TO_RIGHT[..], &["--connectivity", "26"]].concat(),
     );
     assert_eq!(v["connected"], true);
-    // A search box that cuts the region says so.
-    let boxed = ["--box", "0", "2", "2", "23", "9", "9"];
-    assert_eq!(
-        ok(&ws, &[&LEFT_TO_RIGHT[..], &boxed].concat())["leaves_box"],
-        true
+    // Sealed only inside the search box: a way around it may exist.
+    let boxed = ["--box", "0", "7", "2", "23", "10", "9"];
+    let v = ok(
+        &ws,
+        &[
+            &["path", "--from", "2", "8", "6", "--to", "20", "8", "6"],
+            &boxed[..],
+        ]
+        .concat(),
     );
+    assert_eq!(
+        (&v["connected"], &v["leaves_box"]),
+        (&json!(false), &json!(true))
+    );
+}
+
+#[test]
+fn via_checks_the_named_opening_not_the_wide_one_beside_it() {
+    // A 5x5 opening and a 3x3 opening through the same wall.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = walled(dir.path(), |_, y, z| {
+        ((1..=5).contains(&y) && (3..=7).contains(&z))
+            || ((8..=10).contains(&y) && (4..=6).contains(&z))
+    });
+    let v = ok(&ws, &LEFT_TO_RIGHT);
+    assert_eq!(
+        (&v["radius_vox"], &v["only_way"]),
+        (&json!(3.0), &json!(false))
+    );
+    assert!(v.get("leaves_box").is_none());
+    let via = [&LEFT_TO_RIGHT[..], &["--via", "11", "9", "5"]].concat();
+    let v = ok(&ws, &via);
+    assert_eq!(v["radius_vox"], 2.0);
+    assert_eq!(v["narrowest_voxel"][1], 9);
+    // Both openings in turn; there and back again needs a third crossing to end on the far side.
+    let v = ok(&ws, &[&via[..], &["--via", "11", "3", "5"]].concat());
+    assert_eq!(v["connected"], true);
+    // Not inside an opening, and an incomplete voxel.
+    fails(
+        &ws,
+        &[&LEFT_TO_RIGHT[..], &["--via", "3", "6", "6"]].concat(),
+        2,
+        "usage",
+    );
+    fails(
+        &ws,
+        &[&LEFT_TO_RIGHT[..], &["--via", "3", "6"]].concat(),
+        2,
+        "usage",
+    );
+    // `--within` keeps the search to one opening.
+    ok(
+        &ws,
+        &["select", "lane", "--box", "0", "7", "0", "23", "11", "11"],
+    );
+    let lane = [
+        "path", "--from", "2", "9", "5", "--to", "20", "9", "5", "--within", "lane",
+    ];
+    let v = ok(&ws, &lane);
+    assert_eq!(
+        (&v["radius_vox"], &v["only_way"]),
+        (&json!(2.0), &json!(true))
+    );
+
+    let ends = &LEFT_TO_RIGHT[1..];
+    let v = ok(
+        &ws,
+        &[&["check", "add", "loose", "connected"], ends].concat(),
+    );
+    assert_eq!(v["warnings"].as_array().unwrap().len(), 2, "{v}");
+    let v = ok(
+        &ws,
+        &[
+            &["check", "add", "small", "connected"],
+            ends,
+            &["--via", "11", "9", "5", "--min-radius-mm", "1.0"],
+        ]
+        .concat(),
+    );
+    assert_eq!((&v["passed"], &v["warnings"]), (&json!(true), &json!([])));
+
+    // Pinch the small opening, away from the named voxel: only the strict check notices.
+    let batch = dir.path().join("batch.json");
+    for (z, fail) in [
+        ("[12,8,4],\"max\":[12,10,4]", 3),
+        ("[12,8,4],\"max\":[12,10,6]", 3),
+    ] {
+        std::fs::write(
+            &batch,
+            format!(r#"[{{"op":"box","action":"paint","label":1,"min":{z}}}]"#),
+        )
+        .unwrap();
+        ok(&ws, &["sculpt", "--file", batch.to_str().unwrap()]);
+        let e = fails(&ws, &["check", "run"], fail, "checks_failed");
+        assert_eq!(e["error"]["failed"], json!(["small"]));
+    }
 }
 
 #[test]

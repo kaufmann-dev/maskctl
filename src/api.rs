@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::analyze::diff::diff_revisions;
 use crate::analyze::jumps::{JumpAxis, compute_stairstep_map, scan_jumps, scan_stairsteps};
 use crate::analyze::necks::scan_necks;
-use crate::analyze::path::{PathSpec, find_path, path_json};
+use crate::analyze::path::{PathSpec, Space, find_path, path_json};
 use crate::analyze::report::build_qa_report;
 use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
 use crate::analyze::{
@@ -1662,7 +1662,7 @@ pub fn path(ws: &Workspace, branch: &str, spec: &PathSpec, rev: Option<u64>) -> 
     let started = Instant::now();
     let r = ws.resolve_rev(branch, rev)?;
     let man = ws.manifest(r)?;
-    let res = find_path(ws, branch, &man, spec)?;
+    let res = find_path(ws, branch, &man, spec, Space::Labels)?;
     if let Some(route) = &res.route {
         save_scan_selection(ws, branch, r, ROUTE_SELECTION, &route.voxels)?;
     }
