@@ -636,6 +636,7 @@ pub enum Commands {
 
     /// Show, set, or clear the workspace edit lock (max surface deviation + protected labels/selections)
     Lock {
+        /// Largest allowed surface shift vs. the reference revision; needed to set a lock
         #[arg(long)]
         max_deviation_mm: Option<f64>,
         #[arg(long)]

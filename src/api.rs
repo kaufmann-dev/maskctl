@@ -1606,6 +1606,11 @@ pub fn lock_cmd(
         let l = set_lock(ws, branch, d, reference, lbls, protect_selections)?;
         return Ok(json!({ "lock": l }));
     }
+    if reference.is_some() || !protect_labels_spec.is_empty() || !protect_selections.is_empty() {
+        return Err(MaskctlError::usage(
+            "setting a lock needs --max-deviation-mm; nothing was locked",
+        ));
+    }
     let cfg = ws.config()?;
     Ok(json!({ "lock": cfg.lock }))
 }

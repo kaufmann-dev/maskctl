@@ -423,7 +423,13 @@ fn voxel_lists_write_everything_or_nothing() {
     assert_eq!(v["metrics"]["already_as_wanted"], 1);
 
     // The edit lock still applies.
-    ok(&ws, &["lock", "--protect-label", "shell"]);
+    let lock = ["lock", "--protect-label", "shell"];
+    let (code, _) = run_json(&ws, &lock);
+    assert_eq!(
+        code, 2,
+        "protection without a limit must not be silently ignored"
+    );
+    ok(&ws, &[&lock[..], &["--max-deviation-mm", "5"]].concat());
     write_coords(&p, &[[5, 0, 0]]);
     let (code, _) = run(&args("shell"));
     assert_eq!(code, 3);
