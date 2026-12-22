@@ -19,8 +19,8 @@ names, `sculpt`/`pipeline`/`warp`/`exec` JSON schemas, all 11 render modes,
   `main` (override with `-b/--branch` or `MASKCTL_BRANCH`).
 - **Scope**: `maskctl` inspects, diagnoses, and surgically edits discrete 3D
   labelmaps (`.nii`, `.nii.gz`, `.nrrd`, `.mha`) and exports them with
-  preserved affine and Caret XML `LabelTable`. It does not read DICOM, perform
-  or rigid scan registration.
+  preserved affine and Caret XML `LabelTable`, or as surface meshes. It does not read DICOM or
+  perform rigid scan registration.
 - **Always pass `--json`**: Every command prints a single-line JSON envelope on
   stdout (`{"ok":true,...}` or `{"ok":false,"error":{"code":...,"message":...}}`).
   Pass `--fields a,b.c` on verbose queries (`info`, `scan`, `log`, `status`) to
