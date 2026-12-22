@@ -852,6 +852,59 @@ fn keep_topology_smooths_a_perforated_plate_without_changing_its_holes() {
 }
 
 #[test]
+fn smooth_close_up_keeps_one_voxel_walls_and_holes() {
+    // A flat and a slanted one-voxel wall, both with a one-voxel hole; `core` lies behind them.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [40, 50, 40], |x, y, z| {
+        if y == 45 {
+            return 2;
+        }
+        let flat = y == 20 && x < 20 && (x, z) != (10, 20);
+        let slanted =
+            x >= 20 && (y == x - 10 || y == x - 9) && (x, z) != (30, 20) && (x, z) != (31, 20);
+        u8::from(flat || slanted)
+    });
+    // Pixels are given as fractions of the view.
+    let see = |x: &str, extra: &[&str], at: &[[f64; 2]]| -> Vec<Value> {
+        let base = [
+            "render", "--camera", x, "4", "20", "--fov", "60", "--size", "200",
+        ];
+        let v = ok(&ws, &[&base[..], extra].concat());
+        let meta = v["meta"].as_str().unwrap();
+        let side: Value = serde_json::from_str(&std::fs::read_to_string(meta).unwrap()).unwrap();
+        let vp: Vec<f64> = serde_json::from_value(side["tiles"][0]["viewport"].clone()).unwrap();
+        let px: Vec<String> = at
+            .iter()
+            .flat_map(|p| [vp[0] + p[0] * vp[2], vp[1] + p[1] * vp[3]])
+            .map(|n| n.to_string())
+            .collect();
+        let args: Vec<&str> = ["pick", meta]
+            .into_iter()
+            .chain(px.iter().map(String::as_str))
+            .collect();
+        serde_json::from_value(ok(&ws, &args)["picks"].clone()).unwrap()
+    };
+    for x in ["10", "30"] {
+        let grid: Vec<[f64; 2]> = (10..=90)
+            .flat_map(|v| [0.35, 0.42, 0.58, 0.65].map(|u| [u, f64::from(v) / 100.0]))
+            .collect();
+        for p in see(x, &[], &grid) {
+            assert_eq!(p["label"], 1, "wall at {x}: {p}");
+        }
+        for mode in ["smooth", "voxel"] {
+            let hole = see(x, &["--mode", mode, "--view", "view"], &[[0.5, 0.5]]);
+            assert_eq!(hole[0]["label"], 2, "{mode} at {x}: {hole:?}");
+        }
+    }
+    fails(
+        &ws,
+        &["render", "--camera", "10", "4", "20", "--view", "orbit"],
+        2,
+        "usage",
+    );
+}
+
+#[test]
 fn free_camera_looks_where_told_and_pick_agrees() {
     // A closed room with a `core` patch in the middle of three walls.
     let dir = tempfile::tempdir().unwrap();

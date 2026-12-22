@@ -1,7 +1,7 @@
 //! Parallel 2-level brick-accelerated pure-CPU 3D DDA raycaster & exact ray picker.
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use glam::DVec3;
 use rayon::prelude::*;
@@ -14,6 +14,7 @@ use crate::math::edt::sdf_3d;
 use crate::math::sdf::estimate_thickness_3d;
 use crate::render::camera::Camera;
 use crate::render::font::RgbaImage;
+use crate::render::surface::Surface;
 use crate::selection::Selection;
 use crate::store::chunk::{CHUNK_SIZE, ChunkData, local_index};
 use crate::store::manifest::{ManifestChunk, RevisionManifest};
@@ -120,6 +121,7 @@ pub struct RayScene {
     pub chunks: Vec<Option<Arc<ChunkData>>>,
     /// Per chunk: 64-bit bitmask of `4x4x4` sub-bricks of size `8x8x8`.
     pub submasks: Vec<u64>,
+    pub(super) surface: OnceLock<Surface>,
     pub filter: VisibilityFilter,
     pub label_colors: BTreeMap<u16, [u8; 3]>,
     pub selection_mask: Option<(VoxelBox, Vec<bool>)>,
@@ -319,6 +321,7 @@ impl RayScene {
             manifest,
             chunks,
             submasks,
+            surface: OnceLock::new(),
             filter,
             label_colors,
             selection_mask,
@@ -684,7 +687,11 @@ impl RayScene {
                         BG_RGB[2] as f32 / 255.0,
                     ];
 
-                    let primary = self.trace_ray(ro, rd);
+                    let primary = if mode == RenderMode::Smooth {
+                        self.trace_surface(ro, rd)
+                    } else {
+                        self.trace_ray(ro, rd)
+                    };
                     let secondary = if mode == RenderMode::Diff {
                         self.diff_scene.as_ref().and_then(|ds| ds.trace_ray(ro, rd))
                     } else {
@@ -734,6 +741,8 @@ impl RayScene {
                             };
                             let n_vox = if mode == RenderMode::Voxel {
                                 hit.face_normal_voxel
+                            } else if mode == RenderMode::Smooth {
+                                self.surface_normal(hit.hit_voxel_f, hit.face_normal_voxel)
                             } else {
                                 scene_for_n.smooth_normal_voxel(
                                     hit.voxel[0] as i32,
@@ -769,6 +778,8 @@ impl RayScene {
 
                             let ao = if mode == RenderMode::Voxel {
                                 1.0
+                            } else if mode == RenderMode::Smooth {
+                                self.surface_occlusion(hit.hit_voxel_f, n_vox)
                             } else {
                                 scene_for_n.ambient_occlusion(
                                     hit.voxel[0] as i32,
@@ -961,7 +972,7 @@ pub struct RayHit {
     pub ghost_rgb: [f32; 3],
 }
 
-fn intersect_aabb(ro: DVec3, rd: DVec3, bmin: DVec3, bmax: DVec3) -> Option<(f64, f64)> {
+pub(super) fn intersect_aabb(ro: DVec3, rd: DVec3, bmin: DVec3, bmax: DVec3) -> Option<(f64, f64)> {
     let mut tmin = f64::NEG_INFINITY;
     let mut tmax = f64::INFINITY;
     for a in 0..3 {
@@ -988,7 +999,7 @@ fn intersect_aabb(ro: DVec3, rd: DVec3, bmin: DVec3, bmax: DVec3) -> Option<(f64
 
 #[allow(clippy::too_many_arguments)]
 #[inline]
-fn step_out_of_cell(
+pub(super) fn step_out_of_cell(
     ro: DVec3,
     inv_rd: DVec3,
     sx: i32,

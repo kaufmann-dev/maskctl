@@ -19,19 +19,19 @@ Exact `--sweep` parameter names, JSON schemas (`sculpt`, `pipeline`, `warp`,
 
 ## `render --mode` Values
 
-| Mode        | What it visualizes                                                         |
-| ----------- | -------------------------------------------------------------------------- |
-| `smooth`    | Smooth-shaded clay/surface raycast (default)                               |
-| `raking`    | Grazing-light shading to expose slice stair-stepping and scan-fusion seams |
-| `voxel`     | Flat-faced voxel shading showing raw grid discretization                   |
-| `labels`    | Color-coded multi-label map with legend                                    |
-| `selection` | Highlights `-s/--selection` overlay on the 3D surface                      |
-| `diff`      | 3D delta against `--against REV` (defaults to parent revision or rev `0`)  |
-| `jumps`     | Surface-normal-aware `>1`-voxel jump magnitude heatmap                     |
-| `thickness` | Local wall thickness heatmap (mm)                                          |
-| `leak`      | Thin/leaking boundary diagnostic overlay                                   |
-| `claims`    | Active `/swarm` claim boxes/labels overlay                                 |
-| `branches`  | Dirty chunks per `/swarm` branch overlay                                   |
+| Mode        | What it visualizes                                                           |
+| ----------- | ---------------------------------------------------------------------------- |
+| `smooth`    | Surface interpolated between voxels (default); thin walls and holes are kept |
+| `raking`    | Grazing-light shading to expose slice stair-stepping and scan-fusion seams   |
+| `voxel`     | Flat-faced voxel shading showing raw grid discretization                     |
+| `labels`    | Color-coded multi-label map with legend                                      |
+| `selection` | Highlights `-s/--selection` overlay on the 3D surface                        |
+| `diff`      | 3D delta against `--against REV` (defaults to parent revision or rev `0`)    |
+| `jumps`     | Surface-normal-aware `>1`-voxel jump magnitude heatmap                       |
+| `thickness` | Local wall thickness heatmap (mm)                                            |
+| `leak`      | Thin/leaking boundary diagnostic overlay                                     |
+| `claims`    | Active `/swarm` claim boxes/labels overlay                                   |
+| `branches`  | Dirty chunks per `/swarm` branch overlay                                     |
 
 Views: `--view overview` (6 axis views, 3×2), `--view orbit` (3×3 orbit
 around target), `--view view` (single camera with `--azimuth`/`--elevation` or

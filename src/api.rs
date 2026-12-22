@@ -1187,8 +1187,11 @@ pub fn pick(ws: &Workspace, meta_path: &Path, coords: &[f64]) -> Result<Value> {
             revision,
             filter,
             tiles,
+            mode,
             ..
         } => {
+            // Pick the surface that the image shows.
+            let smooth = mode == RenderMode::Smooth.as_str();
             let mut scenes: BTreeMap<u64, RayScene> = BTreeMap::new();
             let mut picks = Vec::new();
             for &[u, v] in coords.as_chunks::<2>().0 {
@@ -1213,15 +1216,24 @@ pub fn pick(ws: &Workspace, meta_path: &Path, coords: &[f64]) -> Result<Value> {
                 let lu = u - f64::from(t.viewport[0]);
                 let lv = v - f64::from(t.viewport[1]);
                 let (ro, rd) = t.camera.pixel_to_ray(lu, lv);
-                if let Some(hit) = sc.trace_ray(ro, rd)
+                let hit = if smooth {
+                    sc.trace_surface(ro, rd)
+                } else {
+                    sc.trace_ray(ro, rd)
+                };
+                if let Some(hit) = hit
                     && hit.label > 0
                 {
-                    let sn = sc.smooth_normal_voxel(
-                        hit.voxel[0] as i32,
-                        hit.voxel[1] as i32,
-                        hit.voxel[2] as i32,
-                        hit.face_normal_voxel,
-                    );
+                    let sn = if smooth {
+                        sc.surface_normal(hit.hit_voxel_f, hit.face_normal_voxel)
+                    } else {
+                        sc.smooth_normal_voxel(
+                            hit.voxel[0] as i32,
+                            hit.voxel[1] as i32,
+                            hit.voxel[2] as i32,
+                            hit.face_normal_voxel,
+                        )
+                    };
                     picks.push(json!({
                         "pixel": [u, v],
                         "tile": t.name,

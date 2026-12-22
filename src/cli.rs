@@ -412,9 +412,9 @@ pub enum Commands {
     Render {
         #[arg(long, value_enum, default_value_t = RenderModeArg::Smooth)]
         mode: RenderModeArg,
-        /// overview (6 axis views) | orbit (3x3) | view (single)
-        #[arg(long, default_value = "overview")]
-        view: String,
+        /// overview (6 axis views, the default) | orbit (3x3) | view (single; implied by --camera)
+        #[arg(long)]
+        view: Option<String>,
         #[arg(short = 's', long)]
         selection: Option<String>,
         #[arg(long, num_args = 3, allow_hyphen_values = true)]
@@ -460,7 +460,7 @@ pub enum Commands {
         perspective: bool,
         /// Put the camera at voxel X Y Z (perspective), e.g. inside a cavity; aim with --yaw/--pitch
         #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_hyphen_values = true,
-              conflicts_with_all = ["view", "target", "world_target", "azimuth", "elevation", "radius", "auto", "perspective"])]
+              conflicts_with_all = ["target", "world_target", "azimuth", "elevation", "radius", "auto", "perspective"])]
         camera: Option<Vec<f64>>,
         /// Degrees: 0 looks anterior (+Y), 90 right (+X), 180 posterior, -90 left
         #[arg(
@@ -1594,6 +1594,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
                     "--fov must be between 1 and 170 degrees",
                 ));
             }
+            if camera.is_some() && view.as_deref().is_some_and(|v| v != "view") {
+                return Err(MaskctlError::usage(
+                    "--camera renders a single view; drop --view or use --view view",
+                ));
+            }
             let free_camera = camera.map(|v| FreeCamera {
                 voxel: [v[0], v[1], v[2]],
                 yaw_deg: yaw,
@@ -1604,7 +1609,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 &ws,
                 &branch,
                 map_render_mode(mode),
-                &view,
+                view.as_deref().unwrap_or("overview"),
                 selection.as_deref(),
                 tv,
                 tw,
