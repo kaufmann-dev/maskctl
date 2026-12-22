@@ -126,6 +126,9 @@ fn raycast_and_slice_pick_roundtrip() {
         ghost_adjacent: true,
         overlay_jumps: false,
         crosshair: Some([16, 16]),
+        rev: 0,
+        rev_in_label: false,
+        underlay: None,
     };
     let st = render_slice_tile(&ws, &man, None, 2, 15, &opts, &BTreeMap::new()).unwrap();
     let (simg, smetas) = compose_slice_sheet(&[st], 1, "slice z=15", &[]);

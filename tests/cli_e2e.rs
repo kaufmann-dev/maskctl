@@ -1,32 +1,10 @@
-use std::collections::BTreeMap;
-use std::process::Command;
+mod common;
 
+use std::collections::BTreeMap;
+
+use common::run_json;
 use maskctl::codecs::{ExportDtype, VoxelBuffer, save_volume};
 use maskctl::geometry::VolumeGeometry;
-use serde_json::Value;
-
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_maskctl")
-}
-
-fn run_json(ws: &std::path::Path, args: &[&str]) -> (i32, Value) {
-    let out = Command::new(bin())
-        .arg("-w")
-        .arg(ws)
-        .arg("--json")
-        .args(args)
-        .output()
-        .expect("run maskctl");
-    let code = out.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let val: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
-        panic!(
-            "invalid JSON ({e}) for args {args:?}: stdout={stdout:?} stderr={:?}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-    });
-    (code, val)
-}
 
 #[test]
 fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {

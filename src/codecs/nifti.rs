@@ -9,7 +9,8 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 
-use crate::codecs::{DecodedVolume, StorageDtype, VolumeFormat, VoxelBuffer};
+use crate::codecs::scalar::{Endian, RawVolume, ScalarKind};
+use crate::codecs::{StorageDtype, VoxelBuffer};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::{Matrix4, VolumeGeometry};
 
@@ -17,109 +18,28 @@ const NIFTI1_HEADER_SIZE: usize = 348;
 const NIFTI2_HEADER_SIZE: usize = 540;
 const EXTENDER_SIZE: usize = 4;
 
-#[derive(Clone, Copy)]
-enum Endian {
-    Little,
-    Big,
-}
-
-impl Endian {
-    fn i16(self, b: &[u8]) -> i16 {
-        let arr = [b[0], b[1]];
-        match self {
-            Self::Little => i16::from_le_bytes(arr),
-            Self::Big => i16::from_be_bytes(arr),
-        }
-    }
-    fn u16(self, b: &[u8]) -> u16 {
-        let arr = [b[0], b[1]];
-        match self {
-            Self::Little => u16::from_le_bytes(arr),
-            Self::Big => u16::from_be_bytes(arr),
-        }
-    }
-    fn i32(self, b: &[u8]) -> i32 {
-        let arr = [b[0], b[1], b[2], b[3]];
-        match self {
-            Self::Little => i32::from_le_bytes(arr),
-            Self::Big => i32::from_be_bytes(arr),
-        }
-    }
-    fn u32(self, b: &[u8]) -> u32 {
-        let arr = [b[0], b[1], b[2], b[3]];
-        match self {
-            Self::Little => u32::from_le_bytes(arr),
-            Self::Big => u32::from_be_bytes(arr),
-        }
-    }
-    fn i64(self, b: &[u8]) -> i64 {
-        let arr = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
-        match self {
-            Self::Little => i64::from_le_bytes(arr),
-            Self::Big => i64::from_be_bytes(arr),
-        }
-    }
-    fn f32(self, b: &[u8]) -> f32 {
-        let arr = [b[0], b[1], b[2], b[3]];
-        match self {
-            Self::Little => f32::from_le_bytes(arr),
-            Self::Big => f32::from_be_bytes(arr),
-        }
-    }
-    fn f64(self, b: &[u8]) -> f64 {
-        let arr = [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]];
-        match self {
-            Self::Little => f64::from_le_bytes(arr),
-            Self::Big => f64::from_be_bytes(arr),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum ScalarKind {
-    U8,
-    I8,
-    U16,
-    I16,
-    U32,
-    I32,
-    F32,
-    F64,
-}
-
-impl ScalarKind {
-    fn from_code(datatype: i16, bitpix: i16) -> Result<Self> {
-        let (k, expected) = match datatype {
-            2 => (Self::U8, 8),
-            256 => (Self::I8, 8),
-            512 => (Self::U16, 16),
-            4 => (Self::I16, 16),
-            768 => (Self::U32, 32),
-            8 => (Self::I32, 32),
-            16 => (Self::F32, 32),
-            64 => (Self::F64, 64),
-            other => {
-                return Err(MaskctlError::invalid_format(format!(
-                    "unsupported NIfTI datatype code {other}"
-                )));
-            }
-        };
-        if bitpix != expected {
+fn scalar_from_code(datatype: i16, bitpix: i16) -> Result<ScalarKind> {
+    let (k, expected) = match datatype {
+        2 => (ScalarKind::U8, 8),
+        256 => (ScalarKind::I8, 8),
+        512 => (ScalarKind::U16, 16),
+        4 => (ScalarKind::I16, 16),
+        768 => (ScalarKind::U32, 32),
+        8 => (ScalarKind::I32, 32),
+        16 => (ScalarKind::F32, 32),
+        64 => (ScalarKind::F64, 64),
+        other => {
             return Err(MaskctlError::invalid_format(format!(
-                "NIfTI datatype {datatype} expects bitpix {expected}, got {bitpix}"
+                "unsupported NIfTI datatype code {other}"
             )));
         }
-        Ok(k)
+    };
+    if bitpix != expected {
+        return Err(MaskctlError::invalid_format(format!(
+            "NIfTI datatype {datatype} expects bitpix {expected}, got {bitpix}"
+        )));
     }
-
-    const fn byte_len(self) -> usize {
-        match self {
-            Self::U8 | Self::I8 => 1,
-            Self::U16 | Self::I16 => 2,
-            Self::U32 | Self::I32 | Self::F32 => 4,
-            Self::F64 => 8,
-        }
-    }
+    Ok(k)
 }
 
 fn is_gzip_file(path: &Path) -> Result<bool> {
@@ -129,20 +49,20 @@ fn is_gzip_file(path: &Path) -> Result<bool> {
     Ok(n == 2 && magic == [0x1f, 0x8b])
 }
 
-pub fn read_nifti(path: &Path, format: VolumeFormat) -> Result<DecodedVolume> {
+pub fn read_nifti(path: &Path) -> Result<RawVolume> {
     let compressed = is_gzip_file(path)?;
     let file = File::open(path)?;
     let reader = BufReader::with_capacity(256 * 1024, file);
     if compressed {
         let mut gz = GzDecoder::new(reader);
-        decode_nifti_stream(&mut gz, format)
+        decode_nifti_stream(&mut gz)
     } else {
         let mut r = reader;
-        decode_nifti_stream(&mut r, format)
+        decode_nifti_stream(&mut r)
     }
 }
 
-fn decode_nifti_stream<R: Read>(r: &mut R, format: VolumeFormat) -> Result<DecodedVolume> {
+fn decode_nifti_stream<R: Read>(r: &mut R) -> Result<RawVolume> {
     let mut first4 = [0u8; 4];
     r.read_exact(&mut first4)
         .map_err(|e| MaskctlError::invalid_format(format!("failed reading NIfTI header: {e}")))?;
@@ -208,15 +128,14 @@ fn decode_nifti_stream<R: Read>(r: &mut R, format: VolumeFormat) -> Result<Decod
     r.read_exact(&mut raw)
         .map_err(|e| MaskctlError::invalid_format(format!("truncated NIfTI voxel payload: {e}")))?;
 
-    let (voxels, source_dtype) = decode_voxels(&raw, n_vox, scalar, endian, slope, inter)?;
-    let geometry = VolumeGeometry::new(dims, affine, units)?;
-
-    Ok(DecodedVolume {
-        format,
-        geometry,
-        voxels,
+    Ok(RawVolume {
+        geometry: VolumeGeometry::new(dims, affine, units)?,
+        scalar,
+        endian,
+        slope,
+        inter,
+        raw,
         label_names,
-        source_dtype,
     })
 }
 
@@ -256,7 +175,7 @@ fn parse_nifti1_header(
     let dims = [raw_dims[0] as u32, raw_dims[1] as u32, raw_dims[2] as u32];
     let datatype = e.i16(&h[70..72]);
     let bitpix = e.i16(&h[72..74]);
-    let scalar = ScalarKind::from_code(datatype, bitpix)?;
+    let scalar = scalar_from_code(datatype, bitpix)?;
 
     let pixdim: [f64; 4] = [
         f64::from(e.f32(&h[76..80])),
@@ -330,7 +249,7 @@ fn parse_nifti2_header(
     }
     let datatype = e.i16(&h[12..14]);
     let bitpix = e.i16(&h[14..16]);
-    let scalar = ScalarKind::from_code(datatype, bitpix)?;
+    let scalar = scalar_from_code(datatype, bitpix)?;
     let ndim = e.i64(&h[16..24]);
     if ndim < 3 {
         return Err(MaskctlError::invalid_format(format!(
@@ -510,94 +429,6 @@ fn matrix_to_qform(m: &Matrix4) -> (f32, f32, f32, [f32; 3], f32) {
         [m[0][3] as f32, m[1][3] as f32, m[2][3] as f32],
         qfac,
     )
-}
-
-fn decode_voxels(
-    raw: &[u8],
-    n_vox: usize,
-    scalar: ScalarKind,
-    endian: Endian,
-    slope: f64,
-    inter: f64,
-) -> Result<(VoxelBuffer, StorageDtype)> {
-    let use_scale =
-        slope.is_finite() && slope != 0.0 && ((slope - 1.0).abs() > 1e-12 || inter.abs() > 1e-12);
-
-    // Fast path for unscaled uint8 (the overwhelmingly common case for labelmaps!).
-    if matches!(scalar, ScalarKind::U8) && !use_scale {
-        return Ok((VoxelBuffer::U8(raw.to_vec()), StorageDtype::U8));
-    }
-    // Fast path for unscaled uint16.
-    if matches!(scalar, ScalarKind::U16) && !use_scale {
-        let mut out = Vec::with_capacity(n_vox);
-        let mut max_v = 0u16;
-        for chunk in raw.as_chunks::<2>().0 {
-            let v = endian.u16(chunk);
-            max_v = max_v.max(v);
-            out.push(v);
-        }
-        return if max_v <= 255 {
-            Ok((
-                VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                StorageDtype::U16,
-            ))
-        } else {
-            Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-        };
-    }
-
-    let step = scalar.byte_len();
-    let mut vals = Vec::with_capacity(n_vox);
-    let mut max_v = 0u16;
-    for chunk in raw.chunks_exact(step) {
-        let raw_val = match scalar {
-            ScalarKind::U8 => f64::from(chunk[0]),
-            ScalarKind::I8 => f64::from(chunk[0] as i8),
-            ScalarKind::U16 => f64::from(endian.u16(chunk)),
-            ScalarKind::I16 => f64::from(endian.i16(chunk)),
-            ScalarKind::U32 => f64::from(endian.u32(chunk)),
-            ScalarKind::I32 => f64::from(endian.i32(chunk)),
-            ScalarKind::F32 => f64::from(endian.f32(chunk)),
-            ScalarKind::F64 => endian.f64(chunk),
-        };
-        let v = if use_scale {
-            raw_val * slope + inter
-        } else {
-            raw_val
-        };
-        if !v.is_finite() {
-            return Err(MaskctlError::invalid_format(
-                "labelmap contains non-finite voxel values",
-            ));
-        }
-        let rounded = v.round();
-        if (v - rounded).abs() > 1e-4 {
-            return Err(MaskctlError::invalid_format(format!(
-                "labelmap contains non-integer voxel value {v} (fractional probability maps are rejected)"
-            )));
-        }
-        if rounded < 0.0 || rounded > 65535.0 {
-            return Err(MaskctlError::invalid_format(format!(
-                "labelmap voxel value {rounded} out of supported range 0..=65535"
-            )));
-        }
-        let iv = rounded as u16;
-        max_v = max_v.max(iv);
-        vals.push(iv);
-    }
-    let src = if max_v <= 255 && matches!(scalar, ScalarKind::U8 | ScalarKind::I8) {
-        StorageDtype::U8
-    } else {
-        StorageDtype::U16
-    };
-    if max_v <= 255 {
-        Ok((
-            VoxelBuffer::U8(vals.into_iter().map(|v| v as u8).collect()),
-            src,
-        ))
-    } else {
-        Ok((VoxelBuffer::U16(vals), src))
-    }
 }
 
 fn parse_extensions(ext: &[u8], endian: Endian, names: &mut BTreeMap<u16, String>) {

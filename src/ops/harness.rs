@@ -842,6 +842,9 @@ fn render_comparison_sheet(
             ghost_adjacent: false,
             overlay_jumps: false,
             crosshair: None,
+            rev: rev_label,
+            rev_in_label: false,
+            underlay: None,
         };
         let mut tiles = Vec::new();
         let mut t0 = render_slice_tile(ws, orig, None, ax, sidx, &opts, &colors)?;

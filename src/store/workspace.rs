@@ -334,6 +334,12 @@ impl Workspace {
         p
     }
 
+    pub fn images_dir(&self) -> PathBuf {
+        let p = self.root.join("images");
+        let _ = fs::create_dir_all(&p);
+        p
+    }
+
     pub fn landmarks_path(&self) -> PathBuf {
         self.root.join("landmarks.json")
     }

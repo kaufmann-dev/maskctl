@@ -22,7 +22,7 @@ use crate::ops::sharpen::{SharpenMode, SharpenParams};
 use crate::ops::smooth::{SmoothMethod, SmoothParams};
 use crate::ops::straighten::{StraightenMode, StraightenParams, WarpHandle};
 use crate::render::raycast::RenderMode;
-use crate::selection::{SelectMode, SelectOp, SelectStep};
+use crate::selection::{IntensityFilter, SelectMode, SelectOp, SelectStep};
 use crate::store::workspace::{DEFAULT_WORKSPACE_DIR, Workspace};
 use crate::swarm::MergeStrategy;
 
@@ -407,6 +407,15 @@ pub enum Commands {
         /// Show diff (green=added, red=removed, amber=relabeled) against REV
         #[arg(long)]
         against: Option<u64>,
+        /// Show REV next to the current revision for every slice
+        #[arg(long, value_name = "REV", conflicts_with = "ascii")]
+        compare: Option<u64>,
+        /// Draw this reference image in grey under label outlines (see `image add`)
+        #[arg(long, conflicts_with = "ascii")]
+        image: Option<String>,
+        /// Image values shown as black and white (default: the image's full range)
+        #[arg(long, num_args = 2, value_names = ["LO", "HI"], allow_hyphen_values = true, requires = "image")]
+        window: Option<Vec<f32>>,
         /// Emit compact ASCII character grid directly on stdout (crops <= 120x120)
         #[arg(long)]
         ascii: bool,
@@ -500,6 +509,12 @@ pub enum Commands {
         /// Keep only surface voxels whose outward normal is within DEG of NX NY NZ
         #[arg(long, num_args = 4, allow_hyphen_values = true)]
         facing: Option<Vec<f64>>,
+        /// Keep only voxels whose value in --image lies in LO..=HI (alone: searches the whole volume)
+        #[arg(long, num_args = 2, value_names = ["LO", "HI"], allow_hyphen_values = true, requires = "image")]
+        intensity: Option<Vec<f32>>,
+        /// Reference image used by --intensity
+        #[arg(long, requires = "intensity")]
+        image: Option<String>,
         #[arg(long, default_value_t = 0)]
         dilate: u32,
         #[arg(long, default_value_t = 0)]
@@ -557,6 +572,12 @@ pub enum Commands {
         protect_selections: Vec<String>,
         #[arg(long)]
         off: bool,
+    },
+
+    /// Reference images: grey-value volumes aligned to the labelmap by their affines
+    Image {
+        #[command(subcommand)]
+        action: ImageCmd,
     },
 
     /// Named landmarks (set, list, rm, measure, 3D Slicer .mrk.json export)
@@ -852,6 +873,10 @@ pub enum Commands {
         /// Also export `MASKCTL_SDF_IN` (float32 SDF) and accept `MASKCTL_SDF_OUT`
         #[arg(long)]
         with_sdf: bool,
+        /// Also export this reference image as `MASKCTL_IMAGE_IN` (float32, NaN = no data) and
+        /// `MASKCTL_IMAGE_COVERED` (uint8)
+        #[arg(long)]
+        image: Option<String>,
         /// Command and arguments after `--`
         #[arg(last = true, required = true)]
         cmd: Vec<String>,
@@ -922,6 +947,22 @@ pub enum PatchCmd {
         strategy: MergeStrategyArg,
         #[arg(long)]
         dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum ImageCmd {
+    /// Add or replace an image from .nii, .nii.gz, .nrrd, .mha, or a grid-shaped .npy
+    Add {
+        name: String,
+        file: PathBuf,
+        /// File value that means "not measured", e.g. padding outside a round field of view
+        #[arg(long, allow_hyphen_values = true)]
+        no_data: Option<f32>,
+    },
+    List,
+    Rm {
+        name: String,
     },
 }
 
@@ -1271,6 +1312,9 @@ fn dispatch(cli: Cli) -> Result<Value> {
             ghost_adjacent,
             overlay_jumps,
             against,
+            compare,
+            image,
+            window,
             ascii,
             rev,
             output,
@@ -1300,6 +1344,9 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 ghost_adjacent,
                 overlay_jumps,
                 against,
+                compare,
+                image.as_deref(),
+                window.map(|v| [v[0], v[1]]),
                 ascii,
                 rev,
                 output.as_deref(),
@@ -1349,6 +1396,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
             surface,
             thin,
             facing,
+            intensity,
+            image,
             dilate,
             erode,
             shared,
@@ -1429,9 +1478,15 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 }
             } else if all {
                 SelectOp::All
+            } else if intensity.is_some() {
+                let full = VoxelBox::full(man.geometry.dimensions);
+                SelectOp::Box {
+                    min: full.min,
+                    max: full.max,
+                }
             } else {
                 return Err(MaskctlError::usage(
-                    "select needs one of --box, --world-box, --sphere, --slab, --label, --component, --contact, --from, --all, or --rerun",
+                    "select needs one of --box, --world-box, --sphere, --slab, --label, --component, --contact, --from, --all, --intensity, or --rerun",
                 ));
             };
             let sm = match mode {
@@ -1449,6 +1504,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 dilate_vox: dilate,
                 erode_vox: erode,
                 filter_labels,
+                intensity: intensity.zip(image).map(|(v, image)| IntensityFilter {
+                    image,
+                    lo: v[0],
+                    hi: v[1],
+                }),
             };
             api::select(&ws, &branch, &name, step, rerun, shared)
         }
@@ -1506,6 +1566,15 @@ fn dispatch(cli: Cli) -> Result<Value> {
             protect_selections,
             off,
         ),
+        Commands::Image { action } => match action {
+            ImageCmd::Add {
+                name,
+                file,
+                no_data,
+            } => api::image_add(&ws, &branch, &name, &file, no_data),
+            ImageCmd::List => api::image_list(&ws, &branch),
+            ImageCmd::Rm { name } => api::image_rm(&ws, &name),
+        },
         Commands::Landmark { action } => match action {
             LandmarkCmd::Set {
                 name,
@@ -2106,6 +2175,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             edit,
             pad,
             with_sdf,
+            image,
             cmd,
         } => {
             let head = ws.resolve_rev(&branch, None)?;
@@ -2119,6 +2189,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 edit.label.as_deref(),
                 pad,
                 with_sdf,
+                image.as_deref(),
                 &cmd,
                 &opts,
             )

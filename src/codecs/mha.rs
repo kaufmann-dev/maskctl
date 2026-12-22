@@ -9,11 +9,12 @@ use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 
-use crate::codecs::{DecodedVolume, StorageDtype, VolumeFormat, VoxelBuffer};
+use crate::codecs::scalar::{Endian, RawVolume, ScalarKind};
+use crate::codecs::{StorageDtype, VoxelBuffer};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::{Matrix4, VolumeGeometry};
 
-pub fn read_mha(path: &Path) -> Result<DecodedVolume> {
+pub fn read_mha(path: &Path) -> Result<RawVolume> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut fields: BTreeMap<String, String> = BTreeMap::new();
@@ -122,29 +123,39 @@ pub fn read_mha(path: &Path) -> Result<DecodedVolume> {
         .map(|v| v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
-    let elem_bytes = match etype.as_str() {
-        "MET_UCHAR" | "MET_CHAR" => 1usize,
-        "MET_USHORT" | "MET_SHORT" => 2usize,
-        "MET_UINT" | "MET_INT" => 4usize,
+    let scalar = match etype.as_str() {
+        "MET_UCHAR" => ScalarKind::U8,
+        "MET_CHAR" => ScalarKind::I8,
+        "MET_USHORT" => ScalarKind::U16,
+        "MET_SHORT" => ScalarKind::I16,
+        "MET_UINT" => ScalarKind::U32,
+        "MET_INT" => ScalarKind::I32,
+        "MET_FLOAT" => ScalarKind::F32,
+        "MET_DOUBLE" => ScalarKind::F64,
         other => {
             return Err(MaskctlError::invalid_format(format!(
                 "unsupported MetaImage ElementType {other:?}"
             )));
         }
     };
+    let number = |key: &str, default: f64| match fields.get(key) {
+        Some(s) => s
+            .parse::<f64>()
+            .map_err(|_| MaskctlError::invalid_format(format!("invalid MetaImage {key}"))),
+        None => Ok(default),
+    };
+    let slope = number("elementtointensityfunctionslope", 1.0)?;
+    let inter = number("elementtointensityfunctionoffset", 0.0)?;
     let n_vox = usize::try_from(u64::from(dims[0]) * u64::from(dims[1]) * u64::from(dims[2]))
         .map_err(|_| MaskctlError::invalid_format("MetaImage dimensions too large"))?;
 
-    let mut raw = vec![0u8; n_vox * elem_bytes];
+    let mut raw = vec![0u8; n_vox * scalar.byte_len()];
     if compressed {
         let mut z = ZlibDecoder::new(reader);
         z.read_exact(&mut raw)?;
     } else {
         reader.read_exact(&mut raw)?;
     }
-
-    let (voxels, source_dtype) = decode_mha_voxels(&raw, &etype, big_endian)?;
-    let geometry = VolumeGeometry::new(dims, affine, "mm")?;
 
     let mut label_names = BTreeMap::new();
     for (k, v) in &fields {
@@ -157,116 +168,19 @@ pub fn read_mha(path: &Path) -> Result<DecodedVolume> {
         }
     }
 
-    Ok(DecodedVolume {
-        format: VolumeFormat::Mha,
-        geometry,
-        voxels,
+    Ok(RawVolume {
+        geometry: VolumeGeometry::new(dims, affine, "mm")?,
+        scalar,
+        endian: if big_endian {
+            Endian::Big
+        } else {
+            Endian::Little
+        },
+        slope,
+        inter,
+        raw,
         label_names,
-        source_dtype,
     })
-}
-
-fn decode_mha_voxels(raw: &[u8], etype: &str, big: bool) -> Result<(VoxelBuffer, StorageDtype)> {
-    match etype {
-        "MET_UCHAR" => Ok((VoxelBuffer::U8(raw.to_vec()), StorageDtype::U8)),
-        "MET_CHAR" => {
-            let mut out = Vec::with_capacity(raw.len());
-            for &b in raw {
-                let v = b as i8;
-                if v < 0 {
-                    return Err(MaskctlError::invalid_format(
-                        "MetaImage contains negative label",
-                    ));
-                }
-                out.push(v as u8);
-            }
-            Ok((VoxelBuffer::U8(out), StorageDtype::U8))
-        }
-        "MET_USHORT" => {
-            let mut out = Vec::with_capacity(raw.len() / 2);
-            let mut max_v = 0u16;
-            for &c in raw.as_chunks::<2>().0 {
-                let v = if big {
-                    u16::from_be_bytes(c)
-                } else {
-                    u16::from_le_bytes(c)
-                };
-                max_v = max_v.max(v);
-                out.push(v);
-            }
-            if max_v <= 255 {
-                Ok((
-                    VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                    StorageDtype::U16,
-                ))
-            } else {
-                Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-            }
-        }
-        "MET_SHORT" => {
-            let mut out = Vec::with_capacity(raw.len() / 2);
-            let mut max_v = 0u16;
-            for &c in raw.as_chunks::<2>().0 {
-                let v = if big {
-                    i16::from_be_bytes(c)
-                } else {
-                    i16::from_le_bytes(c)
-                };
-                if v < 0 {
-                    return Err(MaskctlError::invalid_format(
-                        "MetaImage contains negative label",
-                    ));
-                }
-                let uv = v as u16;
-                max_v = max_v.max(uv);
-                out.push(uv);
-            }
-            if max_v <= 255 {
-                Ok((
-                    VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                    StorageDtype::U16,
-                ))
-            } else {
-                Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-            }
-        }
-        _ => {
-            let signed = etype == "MET_INT";
-            let mut out = Vec::with_capacity(raw.len() / 4);
-            let mut max_v = 0u16;
-            for &arr in raw.as_chunks::<4>().0 {
-                let val: i64 = if signed {
-                    i64::from(if big {
-                        i32::from_be_bytes(arr)
-                    } else {
-                        i32::from_le_bytes(arr)
-                    })
-                } else {
-                    i64::from(if big {
-                        u32::from_be_bytes(arr)
-                    } else {
-                        u32::from_le_bytes(arr)
-                    })
-                };
-                if !(0..=65535).contains(&val) {
-                    return Err(MaskctlError::invalid_format(format!(
-                        "MetaImage label {val} out of range 0..=65535"
-                    )));
-                }
-                let uv = val as u16;
-                max_v = max_v.max(uv);
-                out.push(uv);
-            }
-            if max_v <= 255 {
-                Ok((
-                    VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                    StorageDtype::U16,
-                ))
-            } else {
-                Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-            }
-        }
-    }
 }
 
 fn parse_u32_3(s: &str) -> Result<[u32; 3]> {

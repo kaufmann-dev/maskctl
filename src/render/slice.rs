@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{MaskctlError, Result};
+use crate::geometry::VoxelBox;
+use crate::images::sample_image;
 use crate::math::edt::edt_2d_sq;
 use crate::render::font::RgbaImage;
 use crate::store::manifest::RevisionManifest;
@@ -22,6 +24,7 @@ pub struct SliceTileMeta {
     pub label: String,
     pub axis: usize,
     pub slice_index: u32,
+    pub rev: u64,
     /// Inclusive `(u0..=u1, v0..=v1)` voxel range displayed inside the slice image area.
     pub u_range: [u32; 2],
     pub v_range: [u32; 2],
@@ -41,6 +44,24 @@ pub struct SliceRenderOptions {
     pub ghost_adjacent: bool,
     pub overlay_jumps: bool,
     pub crosshair: Option<[u32; 2]>,
+    /// Revision the tile shows, recorded for `pick`.
+    pub rev: u64,
+    pub rev_in_label: bool,
+    pub underlay: Option<ImageUnderlay>,
+}
+
+/// Reference image drawn in grey beneath label outlines.
+#[derive(Clone, Debug)]
+pub struct ImageUnderlay {
+    pub image: String,
+    /// Values shown as black and white.
+    pub window: [f32; 2],
+}
+
+pub const NO_DATA_COLOR: [u8; 3] = [74, 40, 92];
+
+fn blend(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
+    std::array::from_fn(|i| ((u16::from(a[i]) + u16::from(b[i])) / 2) as u8)
 }
 
 pub struct RenderedSliceTile {
@@ -48,6 +69,16 @@ pub struct RenderedSliceTile {
     pub meta: SliceTileMeta,
     /// Relative offset of `data_viewport` inside `image`.
     pub local_data_rect: [u32; 4],
+}
+
+fn change_color(old: u16, new: u16) -> [u8; 4] {
+    if old == 0 {
+        [65, 225, 105, 255] // green added
+    } else if new == 0 {
+        [235, 70, 70, 255] // red removed
+    } else {
+        [245, 195, 55, 255] // amber relabeled
+    }
 }
 
 fn axis_uv_names(axis: usize) -> (&'static str, &'static str, &'static str) {
@@ -182,6 +213,32 @@ pub fn render_slice_tile(
         None
     };
 
+    let underlay: Option<Vec<[u8; 4]>> = match &opts.underlay {
+        Some(u) => {
+            let (mut min, mut max) = ([0u32; 3], [0u32; 3]);
+            let [ua, va] = [[1, 2], [0, 2], [0, 1]][axis];
+            (min[axis], max[axis]) = (slice_idx, slice_idx);
+            (min[ua], max[ua]) = (u0, u1);
+            (min[va], max[va]) = (v0, v1);
+            let vals = sample_image(ws, &u.image, &manifest.geometry, VoxelBox { min, max })?;
+            let [lo, hi] = u.window;
+            Some(
+                vals.into_iter()
+                    .map(|v| {
+                        if v.is_nan() {
+                            let [r, g, b] = NO_DATA_COLOR;
+                            [r, g, b, 255]
+                        } else {
+                            let g = ((v - lo) / (hi - lo) * 255.0).clamp(0.0, 255.0) as u8;
+                            [g, g, g, 255]
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        None => None,
+    };
+
     // Preserve aspect ratio inside the data viewport; flip V on coronal/sagittal so +Z (Superior) is UP!
     let v_flipped = axis != 2;
     let avail_w = opts.tile_size.saturating_sub(RULER_LEFT + 6).max(64);
@@ -204,29 +261,43 @@ pub fn render_slice_tile(
     // Paint voxels cleanly with nearest-neighbor sampling so individual voxels stay razor sharp.
     for py in 0..data_h {
         let vf = (f64::from(py) + 0.5) / f64::from(data_h);
-        let lv = if v_flipped {
-            ((1.0 - vf) * vh as f64).floor().clamp(0.0, (vh - 1) as f64) as usize
-        } else {
-            (vf * vh as f64).floor().clamp(0.0, (vh - 1) as f64) as usize
-        };
+        let v_pos = if v_flipped { 1.0 - vf } else { vf } * vh as f64;
+        let lv = v_pos.floor().clamp(0.0, (vh - 1) as f64) as usize;
         let gv = v0 as usize + lv;
         for px in 0..data_w {
             let uf = (f64::from(px) + 0.5) / f64::from(data_w);
-            let lu = (uf * uw as f64).floor().clamp(0.0, (uw - 1) as f64) as usize;
+            let u_pos = uf * uw as f64;
+            let lu = u_pos.floor().clamp(0.0, (uw - 1) as f64) as usize;
             let gu = u0 as usize + lu;
             let idx = gu + w_full * gv;
             let lbl = cur[idx];
 
-            let mut color = if let Some(ref ag) = raw_against {
+            let mut color = if let Some(ref grey) = underlay {
+                let base = grey[lu + uw * lv];
+                let old_l = raw_against.as_ref().map_or(lbl, |ag| ag[idx]);
+                // Pixel distance to each voxel side; the outline is drawn just inside the label.
+                let line = if scale < 6.0 { 1.0 } else { 2.0 };
+                let (du, dv) = ((u_pos - lu as f64) * scale, (v_pos - lv as f64) * scale);
+                let on_outline = lbl != 0
+                    && ((du < line && gu > 0 && cur[idx - 1] != lbl)
+                        || (scale - du <= line && gu + 1 < w_full && cur[idx + 1] != lbl)
+                        || (dv < line && gv > 0 && cur[idx - w_full] != lbl)
+                        || (scale - dv <= line && gv + 1 < h_full && cur[idx + w_full] != lbl));
+                if lbl != old_l {
+                    blend(base, change_color(old_l, lbl))
+                } else if on_outline {
+                    let c = label_colors
+                        .get(&lbl)
+                        .copied()
+                        .unwrap_or_else(|| default_label_color(lbl));
+                    [c[0], c[1], c[2], 255]
+                } else {
+                    base
+                }
+            } else if let Some(ref ag) = raw_against {
                 let old_l = ag[idx];
                 if lbl != old_l {
-                    if old_l == 0 {
-                        [65, 225, 105, 255] // green added
-                    } else if lbl == 0 {
-                        [235, 70, 70, 255] // red removed
-                    } else {
-                        [245, 195, 55, 255] // amber relabeled
-                    }
+                    change_color(old_l, lbl)
                 } else if lbl != 0 {
                     let c = label_colors
                         .get(&lbl)
@@ -347,7 +418,10 @@ pub fn render_slice_tile(
     mid_ijk[axis] = f64::from(slice_idx);
     let w_pt = manifest.geometry.voxel_to_world(mid_ijk);
     let (wa, _) = manifest.geometry.axis_codes[axis].world_axis_sign();
-    let label = format!("{ax_name}={slice_idx} ({:.1}mm)", w_pt[wa]);
+    let mut label = format!("{ax_name}={slice_idx} ({:.1}mm)", w_pt[wa]);
+    if opts.rev_in_label {
+        label = format!("rev {} {label}", opts.rev);
+    }
     img.draw_text_pill(
         dx0 as i32 + 6,
         dy0 as i32 + 6,
@@ -363,6 +437,7 @@ pub fn render_slice_tile(
         label,
         axis,
         slice_index: slice_idx,
+        rev: opts.rev,
         u_range: [u0, u1],
         v_range: [v0, v1],
         data_viewport: local_data_rect,

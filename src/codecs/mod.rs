@@ -4,12 +4,14 @@ pub mod mha;
 pub mod nifti;
 pub mod npy;
 pub mod nrrd;
+pub mod scalar;
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::codecs::scalar::RawVolume;
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VolumeGeometry;
 
@@ -120,7 +122,7 @@ pub enum ExportDtype {
     U16,
 }
 
-pub fn load_volume(path: &Path) -> Result<DecodedVolume> {
+fn read_raw(path: &Path) -> Result<(VolumeFormat, RawVolume)> {
     if !path.is_file() {
         return Err(MaskctlError::not_found(format!(
             "input volume not found: {}",
@@ -128,11 +130,29 @@ pub fn load_volume(path: &Path) -> Result<DecodedVolume> {
         )));
     }
     let fmt = VolumeFormat::from_path(path)?;
-    match fmt {
-        VolumeFormat::Nifti | VolumeFormat::NiftiGz => nifti::read_nifti(path, fmt),
-        VolumeFormat::Nrrd => nrrd::read_nrrd(path),
-        VolumeFormat::Mha => mha::read_mha(path),
-    }
+    let raw = match fmt {
+        VolumeFormat::Nifti | VolumeFormat::NiftiGz => nifti::read_nifti(path)?,
+        VolumeFormat::Nrrd => nrrd::read_nrrd(path)?,
+        VolumeFormat::Mha => mha::read_mha(path)?,
+    };
+    Ok((fmt, raw))
+}
+
+pub fn load_volume(path: &Path) -> Result<DecodedVolume> {
+    let (format, mut raw) = read_raw(path)?;
+    let (voxels, source_dtype) = raw.decode_labels()?;
+    Ok(DecodedVolume {
+        format,
+        geometry: raw.geometry,
+        voxels,
+        label_names: raw.label_names,
+        source_dtype,
+    })
+}
+
+/// Load a grey-value image: signed and fractional voxels in the file's own grid (x fastest).
+pub fn load_intensities(path: &Path) -> Result<(VolumeGeometry, Vec<f32>)> {
+    Ok(read_raw(path)?.1.into_intensities())
 }
 
 pub fn save_volume(

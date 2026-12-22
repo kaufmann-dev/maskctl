@@ -80,6 +80,7 @@ fn save_scan_selection(
         dilate_vox: 0,
         erode_vox: 0,
         filter_labels: Vec::new(),
+        intensity: None,
     };
     let sel = Selection::from_coords(
         name.to_string(),

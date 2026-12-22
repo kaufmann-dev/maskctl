@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+use crate::codecs::scalar::{Endian, ScalarKind};
 use crate::error::{MaskctlError, Result};
 
 const MAGIC: &[u8; 6] = b"\x93NUMPY";
@@ -81,7 +82,80 @@ where
     Ok(())
 }
 
-pub fn read_npy(path: &Path) -> Result<NpyArray3> {
+struct RawNpy {
+    descr: String,
+    fortran: bool,
+    shape: Vec<usize>,
+    raw: Vec<u8>,
+}
+
+impl RawNpy {
+    /// Decode every element as `f64` in file order (integers are exact up to 2^53).
+    fn values(&self) -> Result<Vec<f64>> {
+        let endian = if self.descr.starts_with('>') {
+            Endian::Big
+        } else {
+            Endian::Little
+        };
+        let kind = match &self.descr[1..] {
+            "u1" | "b1" => ScalarKind::U8,
+            "i1" => ScalarKind::I8,
+            "u2" => ScalarKind::U16,
+            "i2" => ScalarKind::I16,
+            "u4" => ScalarKind::U32,
+            "i4" => ScalarKind::I32,
+            "i8" => ScalarKind::I64,
+            "f4" => ScalarKind::F32,
+            "f8" => ScalarKind::F64,
+            _ => {
+                return Err(MaskctlError::invalid_format(format!(
+                    "unsupported .npy dtype {:?}",
+                    self.descr
+                )));
+            }
+        };
+        let size = kind.byte_len();
+        if self.raw.len() != self.shape.iter().product::<usize>() * size {
+            return Err(MaskctlError::invalid_format("truncated .npy payload"));
+        }
+        Ok(self
+            .raw
+            .chunks_exact(size)
+            .map(|b| kind.decode(endian, b))
+            .collect())
+    }
+}
+
+/// Read a 3D grey-value array as `(shape, values)` with x fastest.
+pub fn read_npy_intensities(path: &Path) -> Result<([usize; 3], Vec<f32>)> {
+    let npy = read_npy_raw(path)?;
+    let shape = shape3(&npy.shape)?;
+    let vals: Vec<f32> = npy.values()?.into_iter().map(|v| v as f32).collect();
+    if npy.fortran {
+        return Ok((shape, vals));
+    }
+    let [nx, ny, nz] = shape;
+    let mut out = vec![0.0f32; vals.len()];
+    for x in 0..nx {
+        for y in 0..ny {
+            for z in 0..nz {
+                out[x + nx * (y + ny * z)] = vals[(x * ny + y) * nz + z];
+            }
+        }
+    }
+    Ok((shape, out))
+}
+
+fn shape3(shape: &[usize]) -> Result<[usize; 3]> {
+    <[usize; 3]>::try_from(shape).map_err(|_| {
+        MaskctlError::invalid_format(format!(
+            "expected 3D .npy array, got {}D ({shape:?})",
+            shape.len()
+        ))
+    })
+}
+
+fn read_npy_raw(path: &Path) -> Result<RawNpy> {
     let file = File::open(path)?;
     let mut r = BufReader::new(file);
     let mut magic = [0u8; 6];
@@ -117,11 +191,27 @@ pub fn read_npy(path: &Path) -> Result<NpyArray3> {
     let descr = parse_npy_str_field(hdr, "descr")?;
     let fortran = hdr.contains("'fortran_order': True") || hdr.contains("\"fortran_order\": True");
     let shape = parse_npy_shape(hdr)?;
-    let n = shape[0] * shape[1] * shape[2];
 
     let mut raw = Vec::new();
     r.read_to_end(&mut raw)?;
 
+    Ok(RawNpy {
+        descr,
+        fortran,
+        shape,
+        raw,
+    })
+}
+
+pub fn read_npy(path: &Path) -> Result<NpyArray3> {
+    let RawNpy {
+        descr,
+        fortran,
+        shape,
+        raw,
+    } = read_npy_raw(path)?;
+    let shape = shape3(&shape)?;
+    let n = shape[0] * shape[1] * shape[2];
     let out = match descr.as_str() {
         "|u1" | "<u1" | ">u1" | "|b1" => {
             if raw.len() != n {
@@ -303,7 +393,7 @@ fn parse_npy_str_field(hdr: &str, key: &str) -> Result<String> {
     Ok(inner[..end].to_string())
 }
 
-fn parse_npy_shape(hdr: &str) -> Result<[usize; 3]> {
+fn parse_npy_shape(hdr: &str) -> Result<Vec<usize>> {
     let idx = hdr
         .find("'shape'")
         .or_else(|| hdr.find("\"shape\""))
@@ -315,7 +405,7 @@ fn parse_npy_shape(hdr: &str) -> Result<[usize; 3]> {
     let close = after[open..]
         .find(')')
         .ok_or_else(|| MaskctlError::invalid_format(".npy shape missing ')'"))?;
-    let nums: Vec<usize> = after[open + 1..open + close]
+    after[open + 1..open + close]
         .split(',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -323,12 +413,5 @@ fn parse_npy_shape(hdr: &str) -> Result<[usize; 3]> {
             s.parse::<usize>()
                 .map_err(|_| MaskctlError::invalid_format(".npy invalid shape entry"))
         })
-        .collect::<Result<_>>()?;
-    if nums.len() != 3 {
-        return Err(MaskctlError::invalid_format(format!(
-            "expected 3D .npy array, got {}D ({nums:?})",
-            nums.len()
-        )));
-    }
-    Ok([nums[0], nums[1], nums[2]])
+        .collect()
 }

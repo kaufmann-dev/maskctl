@@ -6,6 +6,7 @@ pub mod cli;
 pub mod codecs;
 pub mod error;
 pub mod geometry;
+pub mod images;
 pub mod landmarks;
 pub mod lock;
 pub mod math;

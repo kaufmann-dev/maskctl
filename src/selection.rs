@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{MaskctlError, Result};
 use crate::geometry::{VoxelBox, now_iso};
+use crate::images::sample_image;
 use crate::math::edt::{edt_3d_sq, sdf_3d};
 use crate::math::sdf::{estimate_thickness_3d, gaussian_blur_3d, gradient_normals_3d};
 use crate::math::topology::connected_components_3d;
@@ -89,6 +90,16 @@ pub struct SelectStep {
     pub erode_vox: u32,
     #[serde(default)]
     pub filter_labels: Vec<u16>,
+    #[serde(default)]
+    pub intensity: Option<IntensityFilter>,
+}
+
+/// Keep only voxels whose value in a reference image lies in `lo..=hi` ("no data" never matches).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IntensityFilter {
+    pub image: String,
+    pub lo: f32,
+    pub hi: f32,
 }
 
 /// A compact X-run `(x0, y, z, len)` representing voxels `[x0 .. x0+len)` at `(y, z)`.
@@ -752,6 +763,25 @@ pub fn evaluate_selection_step(
                     }
                 }
             }
+        }
+    }
+
+    if let Some(f) = &step.intensity {
+        // Slab by slab: a whole-volume float image may not fit in memory.
+        let [sx, sy, _] = step_box.size().map(|d| d as usize);
+        let mut z = step_box.min[2];
+        while z <= step_box.max[2] {
+            let z1 = (z + 31).min(step_box.max[2]);
+            let slab = VoxelBox {
+                min: [step_box.min[0], step_box.min[1], z],
+                max: [step_box.max[0], step_box.max[1], z1],
+            };
+            let vals = sample_image(ws, &f.image, &manifest.geometry, slab)?;
+            let off = sx * sy * (z - step_box.min[2]) as usize;
+            for (m, v) in step_mask[off..].iter_mut().zip(vals) {
+                *m = *m && v >= f.lo && v <= f.hi;
+            }
+            z = z1 + 1;
         }
     }
 

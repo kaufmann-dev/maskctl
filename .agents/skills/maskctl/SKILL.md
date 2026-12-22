@@ -72,6 +72,15 @@ Never edit blindly. Follow this loop:
      `>1`-vox jumps), `--against REV` (green=added, red=removed,
      amber=relabeled), `--ortho --at-xyz X Y Z` (tri-planar crosshairs), or
      `--ascii` (zero-image text grid for `<= 120×120` crops).
+   - **Source image under the labels**:
+     ```sh
+     maskctl image add scan scan.nii.gz --json
+     maskctl slice --image scan --window 0 1500 --axis coronal --at 200 --json
+     ```
+     Accepts signed/float `.nii(.gz)`, `.nrrd`, `.mha`, and grid-shaped `.npy`;
+     alignment comes from the affines. Purple = no data there, so never read it
+     as "dark". Pass `--no-data VALUE` to `image add` if the file pads with a
+     fixed value. `--compare REV` shows two revisions side by side.
    - **Exact 3D pixel → voxel unprojection**: `maskctl pick <meta.json> U V [U V ...] --json`
      returns `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`,
      `face_normal`, and `smooth_normal`.
@@ -85,7 +94,7 @@ Never edit blindly. Follow this loop:
    `--halfspace`, `--label`, `--component X Y Z`, `--contact A B RAD`,
    `--from`, `--all`, `--rerun`; combinators `--mode replace|add|subtract|intersect`;
    filters `--surface DEPTH`, `--thin MAX_MM`, `--facing NX NY NZ DEG`,
-   `--dilate N`, `--erode N`. Selections are branch-local unless `--shared` or
+   `--image NAME --intensity LO HI`, `--dilate N`, `--erode N`. Selections are branch-local unless `--shared` or
    named `region.*`.
 5. **Tune with `--sweep` or `--preview`, then `commit-preview`**:
    - Avoid edit → render → undo loops. Pass `--sweep param=v1,v2,v3` (1–6

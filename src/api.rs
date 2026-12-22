@@ -16,6 +16,7 @@ use crate::analyze::{scan_cavities, scan_contacts, scan_islands, scan_spikes, sc
 use crate::codecs::{ExportDtype, load_label_names_json, load_volume, save_volume};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
+use crate::images::{add_image, list_images, load_image_meta, remove_image};
 use crate::landmarks::{
     export_slicer_mrk, load_landmarks, measure_landmarks, remove_landmark, set_landmark,
 };
@@ -51,7 +52,8 @@ use crate::render::compose::{
 };
 use crate::render::raycast::{RayScene, RenderMode, VisibilityFilter, auto_camera_angles};
 use crate::render::slice::{
-    SliceRenderOptions, pick_slice_tile, render_slice_ascii, render_slice_tile,
+    ImageUnderlay, NO_DATA_COLOR, SliceRenderOptions, pick_slice_tile, render_slice_ascii,
+    render_slice_tile,
 };
 use crate::selection::{
     SelectMode, SelectOp, SelectStep, Selection, evaluate_selection_step, label_bbox,
@@ -736,6 +738,9 @@ pub fn slice(
     ghost_adjacent: bool,
     overlay_jumps: bool,
     against_rev: Option<u64>,
+    compare_rev: Option<u64>,
+    image: Option<&str>,
+    window: Option<[f32; 2]>,
     ascii: bool,
     rev: Option<u64>,
     output: Option<&Path>,
@@ -762,6 +767,31 @@ pub fn slice(
         .transpose()?
         .unwrap_or_default();
     let against_man = against_rev.map(|ar| ws.manifest(ar)).transpose()?;
+    // Panels per slice: the compared revision first, then the current one.
+    let mut panels = vec![(r, man.clone())];
+    if let Some(cr) = compare_rev {
+        let cmp = ws.manifest(cr)?;
+        if cmp.geometry.dimensions != dims {
+            return Err(MaskctlError::usage(format!(
+                "--compare revision {cr} has a different grid than revision {r}"
+            )));
+        }
+        panels.insert(0, (cr, cmp));
+    }
+    let underlay = match image {
+        Some(name) => {
+            let meta = load_image_meta(ws, name)?;
+            let window = window.unwrap_or([meta.min, meta.max]);
+            if window[0] >= window[1] {
+                return Err(MaskctlError::usage("--window LO must be < HI"));
+            }
+            Some(ImageUnderlay {
+                image: name.to_string(),
+                window,
+            })
+        }
+        None => None,
+    };
     let cfg = ws.config()?;
     let colors: BTreeMap<u16, [u8; 3]> = cfg.labels.iter().map(|(&k, v)| (k, v.color)).collect();
 
@@ -775,26 +805,29 @@ pub fn slice(
             ]
         });
         let mut tiles = Vec::new();
-        for (ax, u_rng, v_rng, ch) in [
-            (
-                2usize,
-                [focus_box.min[0], focus_box.max[0]],
-                [focus_box.min[1], focus_box.max[1]],
-                [c[0], c[1]],
-            ),
-            (
-                1usize,
-                [focus_box.min[0], focus_box.max[0]],
-                [focus_box.min[2], focus_box.max[2]],
-                [c[0], c[2]],
-            ),
-            (
-                0usize,
-                [focus_box.min[1], focus_box.max[1]],
-                [focus_box.min[2], focus_box.max[2]],
-                [c[1], c[2]],
-            ),
-        ] {
+        for ((rev, man), (ax, u_rng, v_rng, ch)) in panels.iter().flat_map(|p| {
+            [
+                (
+                    2usize,
+                    [focus_box.min[0], focus_box.max[0]],
+                    [focus_box.min[1], focus_box.max[1]],
+                    [c[0], c[1]],
+                ),
+                (
+                    1usize,
+                    [focus_box.min[0], focus_box.max[0]],
+                    [focus_box.min[2], focus_box.max[2]],
+                    [c[0], c[2]],
+                ),
+                (
+                    0usize,
+                    [focus_box.min[1], focus_box.max[1]],
+                    [focus_box.min[2], focus_box.max[2]],
+                    [c[1], c[2]],
+                ),
+            ]
+            .map(|view| (p, view))
+        }) {
             let opts = SliceRenderOptions {
                 tile_size,
                 u_range: Some(u_rng),
@@ -805,10 +838,13 @@ pub fn slice(
                 ghost_adjacent,
                 overlay_jumps,
                 crosshair: Some(ch),
+                rev: *rev,
+                rev_in_label: compare_rev.is_some(),
+                underlay: underlay.clone(),
             };
             tiles.push(render_slice_tile(
                 ws,
-                &man,
+                man,
                 against_man.as_ref(),
                 ax,
                 c[ax].min(dims[ax] - 1),
@@ -916,7 +952,7 @@ pub fn slice(
         ]
     };
 
-    let opts = SliceRenderOptions {
+    let mut opts = SliceRenderOptions {
         tile_size,
         u_range: Some(u_rng),
         v_range: Some(v_rng),
@@ -926,6 +962,9 @@ pub fn slice(
         ghost_adjacent,
         overlay_jumps,
         crosshair: None,
+        rev: r,
+        rev_in_label: compare_rev.is_some(),
+        underlay,
     };
 
     if ascii {
@@ -941,17 +980,22 @@ pub fn slice(
 
     let mut tiles = Vec::with_capacity(indices.len());
     for &idx in &indices {
-        tiles.push(render_slice_tile(
-            ws,
-            &man,
-            against_man.as_ref(),
-            ax,
-            idx,
-            &opts,
-            &colors,
-        )?);
+        for (rev, panel) in &panels {
+            opts.rev = *rev;
+            tiles.push(render_slice_tile(
+                ws,
+                panel,
+                against_man.as_ref(),
+                ax,
+                idx,
+                &opts,
+                &colors,
+            )?);
+        }
     }
-    let cols = if tiles.len() <= 2 {
+    let cols = if compare_rev.is_some() {
+        if indices.len() <= 3 { 2 } else { 4 }
+    } else if tiles.len() <= 2 {
         tiles.len()
     } else if tiles.len() <= 4 {
         2
@@ -960,7 +1004,7 @@ pub fn slice(
     } else {
         4
     };
-    let legend: Vec<LegendEntry> = if against_man.is_some() {
+    let mut legend: Vec<LegendEntry> = if against_man.is_some() {
         vec![
             LegendEntry {
                 label: "added".into(),
@@ -984,6 +1028,12 @@ pub fn slice(
             })
             .collect()
     };
+    if opts.underlay.is_some() {
+        legend.push(LegendEntry {
+            label: "no image data".into(),
+            color: NO_DATA_COLOR,
+        });
+    }
 
     let header = format!(
         "maskctl slice rev {r} ({branch}) | axis={} | {} tiles",
@@ -1090,7 +1140,6 @@ pub fn pick(ws: &Workspace, meta_path: &Path, coords: &[f64]) -> Result<Value> {
         RenderSidecar::Slice2D {
             revision, tiles, ..
         } => {
-            let man = ws.manifest(revision)?;
             let mut picks = Vec::new();
             for &[u, v] in coords.as_chunks::<2>().0 {
                 let found = tiles
@@ -1100,6 +1149,7 @@ pub fn pick(ws: &Workspace, meta_path: &Path, coords: &[f64]) -> Result<Value> {
                     picks.push(json!({ "pixel": [u, v], "hit": false, "reason": "outside_slice" }));
                     continue;
                 };
+                let man = ws.manifest(t.rev)?;
                 let roi = man.load_roi(&ws.objects_dir(), VoxelBox { min: vox, max: vox })?;
                 let lbl = roi.data[0];
                 let world = man.geometry.voxel_to_world([
@@ -1548,6 +1598,28 @@ pub fn landmark_measure(ws: &Workspace, between: Option<(&str, &str)>) -> Result
 
 pub fn landmark_export(ws: &Workspace, output: &Path, coord_system: &str) -> Result<Value> {
     export_slicer_mrk(ws, output, coord_system)
+}
+
+// --------------------------------------------------------------------------- Reference images
+
+pub fn image_add(
+    ws: &Workspace,
+    branch: &str,
+    name: &str,
+    file: &Path,
+    no_data: Option<f32>,
+) -> Result<Value> {
+    let man = ws.manifest(ws.resolve_rev(branch, None)?)?;
+    add_image(ws, &man.geometry, name, file, no_data)
+}
+
+pub fn image_list(ws: &Workspace, branch: &str) -> Result<Value> {
+    let man = ws.manifest(ws.resolve_rev(branch, None)?)?;
+    list_images(ws, &man.geometry)
+}
+
+pub fn image_rm(ws: &Workspace, name: &str) -> Result<Value> {
+    remove_image(ws, name)
 }
 
 // --------------------------------------------------------------------------- Editing Operators
@@ -2826,6 +2898,7 @@ pub fn exec_script(
     label_spec: Option<&str>,
     pad_vox: u32,
     with_sdf: bool,
+    image: Option<&str>,
     cmd_args: &[String],
     opts: &EditOptions,
 ) -> Result<Value> {
@@ -2838,6 +2911,7 @@ pub fn exec_script(
         explicit_label,
         pad_vox,
         with_sdf,
+        image,
         cmd_args,
         opts,
     )

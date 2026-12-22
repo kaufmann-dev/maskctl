@@ -141,6 +141,8 @@ Environment variables injected into the child process:
 - `MASKCTL_ACTIVE`: C-order `uint8` `(nx, ny, nz)` editable mask (`1` = editable; **voxels with `0` are never modified**)
 - `MASKCTL_META`: JSON containing `revision`, `branch`, `origin_ijk`, `selection_box`, `padded_box`, `shape`, `spacing_mm`, `index_to_world`, `target_label`, `labels`
 - `MASKCTL_SDF_IN` / `MASKCTL_SDF_OUT` (only with `--with-sdf`): C-order `float32` `(nx, ny, nz)` SDF in mm (`<= 0.0` is inside `target_label`)
+- `MASKCTL_IMAGE_IN` (only with `--image NAME`): C-order `float32` `(nx, ny, nz)` image values, `NaN` where the image has no data
+- `MASKCTL_IMAGE_COVERED` (only with `--image NAME`): C-order `uint8`, `1` where the image has data
 
 Write either `MASKCTL_ROI_OUT` or `MASKCTL_SDF_OUT` (if both exist,
 `MASKCTL_ROI_OUT` takes precedence).

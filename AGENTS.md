@@ -13,7 +13,8 @@ You inspect and edit binary and multi-label 3D volumes (`.nii`, `.nii.gz`, `.nrr
    - `maskctl slice --ortho --at-xyz X Y Z --json`: Axial + Coronal + Sagittal tri-planar crosshairs.
    - `maskctl pick <meta.json> U V [U V ...] --json`: exact ray-cast or slice unprojection → `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`, `face_normal`, `smooth_normal`.
    - `maskctl profile --axis y --along z --at 307 --range 380 440 --side min --label shell --json`: zero-image exact 1D contour heights and step deltas (`jumps_gt1`, `max_step`).
-5. **Select**: `maskctl select NAME --box X0 Y0 Z0 X1 Y1 Z1 --label shell --json` (also `--slab`, `--sphere`, `--world-box`, `--component`, `--contact`, `--surface`, `--thin MAX_MM`, `--facing`, `--mode add|subtract|intersect`, `--dilate`, `--erode`, `--shared`).
+   - `maskctl image add scan scan.nii.gz --json`, then `maskctl slice --image scan --window LO HI ... --json`: the grey-value source image under label outlines, resampled through both affines. Purple means the image has no data there. Add `--compare REV` for side-by-side panels. If a source image exists, look at it before deciding what is real.
+5. **Select**: `maskctl select NAME --box X0 Y0 Z0 X1 Y1 Z1 --label shell --json` (also `--slab`, `--sphere`, `--world-box`, `--component`, `--contact`, `--surface`, `--thin MAX_MM`, `--facing`, `--image NAME --intensity LO HI`, `--mode add|subtract|intersect`, `--dilate`, `--erode`, `--shared`).
 6. **Tune Visually Without Trial-and-Error (`--sweep` / `--preview`)**:
    - Instead of blind edit → render → undo loops, pass `--sweep param=v1,v2,v3` on `destep`, `dejump`, `smooth`, `sharpen`, `straighten`, or `morph`.
    - `maskctl` runs all candidates in parallel in memory, saves them as previews without mutating the branch, and emits **one** annotated comparison PNG with metrics stamped on each tile.
@@ -141,6 +142,7 @@ Environment variables provided to the script:
 - `MASKCTL_ACTIVE`: C-order `uint8` `(nx, ny, nz)` selection mask (`1` = editable)
 - `MASKCTL_META`: JSON with `origin_ijk`, `shape`, `spacing_mm`, `index_to_world`, `target_label`, `labels`
 - `MASKCTL_SDF_IN` / `MASKCTL_SDF_OUT` (with `--with-sdf`): C-order `float32` SDF in mm
+- `MASKCTL_IMAGE_IN` / `MASKCTL_IMAGE_COVERED` (with `--image NAME`): C-order `float32` image values (`NaN` = no data) and `uint8` coverage
 
 ## Antigravity `/swarm` Playbooks
 

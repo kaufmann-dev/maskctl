@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::codecs::npy::{NpyArray3, read_npy, write_npy_f32, write_npy_u16};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
+use crate::images::sample_image;
 use crate::math::edt::sdf_3d;
 use crate::ops::harness::{
     EditOptions, WritePolicy, check_structural_guards, finalize_edit, merge_binary_edit,
@@ -30,6 +31,7 @@ pub fn run_exec(
     explicit_label: Option<u16>,
     pad_vox: u32,
     with_sdf: bool,
+    image: Option<&str>,
     cmd_args: &[String],
     opts: &EditOptions,
 ) -> Result<Value> {
@@ -100,6 +102,23 @@ pub fn run_exec(
         write_npy_f32(&sdf_in_path, [sx, sy, sz], &c_phi)?;
     }
 
+    let image_path = tmp.path().join("image.npy");
+    let covered_path = tmp.path().join("image_covered.npy");
+    if let Some(name) = image {
+        let vals = sample_image(ws, name, &man.geometry, scope.padded_box)?;
+        let mut c_img = vec![0.0f32; vals.len()];
+        for x in 0..sx {
+            for y in 0..sy {
+                for z in 0..sz {
+                    c_img[(x * sy + y) * sz + z] = vals[x + sx * (y + sy * z)];
+                }
+            }
+        }
+        let covered: Vec<u8> = c_img.iter().map(|v| u8::from(!v.is_nan())).collect();
+        write_npy_f32(&image_path, [sx, sy, sz], &c_img)?;
+        crate::codecs::npy::write_npy_u8(&covered_path, [sx, sy, sz], &covered)?;
+    }
+
     let meta = json!({
         "revision": head,
         "branch": branch,
@@ -110,6 +129,7 @@ pub fn run_exec(
         "spacing_mm": man.geometry.spacing,
         "index_to_world": man.geometry.index_to_world,
         "target_label": scope.target_label,
+        "image": image,
         "labels": ws.label_names_map()?,
     });
     fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
@@ -125,6 +145,11 @@ pub fn run_exec(
         command
             .env("MASKCTL_SDF_IN", &sdf_in_path)
             .env("MASKCTL_SDF_OUT", &sdf_out_path);
+    }
+    if image.is_some() {
+        command
+            .env("MASKCTL_IMAGE_IN", &image_path)
+            .env("MASKCTL_IMAGE_COVERED", &covered_path);
     }
 
     let output = command
@@ -256,7 +281,7 @@ pub fn run_exec(
         &stats,
         Some(scope.selection_box),
         "exec",
-        json!({ "cmd": cmd_args, "with_sdf": with_sdf }),
+        json!({ "cmd": cmd_args, "with_sdf": with_sdf, "image": image }),
         format!(
             "exec {} ({} changed voxels)",
             cmd_args[0], stats.changed_voxels

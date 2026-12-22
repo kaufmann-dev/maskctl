@@ -9,11 +9,12 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 
-use crate::codecs::{DecodedVolume, StorageDtype, VolumeFormat, VoxelBuffer};
+use crate::codecs::scalar::{Endian, RawVolume, ScalarKind};
+use crate::codecs::{StorageDtype, VoxelBuffer};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::{Matrix4, VolumeGeometry};
 
-pub fn read_nrrd(path: &Path) -> Result<DecodedVolume> {
+pub fn read_nrrd(path: &Path) -> Result<RawVolume> {
     let file = File::open(path)?;
     let mut reader = BufReader::with_capacity(256 * 1024, file);
 
@@ -96,18 +97,23 @@ pub fn read_nrrd(path: &Path) -> Result<DecodedVolume> {
     let n_vox = usize::try_from(u64::from(dims[0]) * u64::from(dims[1]) * u64::from(dims[2]))
         .map_err(|_| MaskctlError::invalid_format("NRRD dimensions too large"))?;
 
-    let elem_bytes = match typ.as_str() {
-        "uint8" | "uint8_t" | "uchar" | "unsigned char" | "int8" | "signed char" => 1usize,
-        "uint16" | "uint16_t" | "ushort" | "unsigned short" | "int16" | "short" => 2usize,
-        "uint32" | "uint32_t" | "uint" | "unsigned int" | "int32" | "int" => 4usize,
+    let scalar = match typ.as_str() {
+        "uint8" | "uint8_t" | "uchar" | "unsigned char" => ScalarKind::U8,
+        "int8" | "int8_t" | "signed char" => ScalarKind::I8,
+        "uint16" | "uint16_t" | "ushort" | "unsigned short" => ScalarKind::U16,
+        "int16" | "int16_t" | "short" => ScalarKind::I16,
+        "uint32" | "uint32_t" | "uint" | "unsigned int" => ScalarKind::U32,
+        "int32" | "int32_t" | "int" => ScalarKind::I32,
+        "float" => ScalarKind::F32,
+        "double" => ScalarKind::F64,
         other => {
             return Err(MaskctlError::invalid_format(format!(
-                "unsupported NRRD labelmap type {other:?}"
+                "unsupported NRRD type {other:?}"
             )));
         }
     };
 
-    let mut raw = vec![0u8; n_vox * elem_bytes];
+    let mut raw = vec![0u8; n_vox * scalar.byte_len()];
     match encoding.as_str() {
         "raw" => reader.read_exact(&mut raw)?,
         "gzip" | "gz" => {
@@ -121,119 +127,19 @@ pub fn read_nrrd(path: &Path) -> Result<DecodedVolume> {
         }
     }
 
-    let (voxels, source_dtype) = decode_nrrd_voxels(&raw, &typ, big_endian)?;
-    let affine = parse_nrrd_affine(&fields)?;
-    let geometry = VolumeGeometry::new(dims, affine, "mm")?;
-    let label_names = parse_nrrd_label_names(&kv);
-
-    Ok(DecodedVolume {
-        format: VolumeFormat::Nrrd,
-        geometry,
-        voxels,
-        label_names,
-        source_dtype,
+    Ok(RawVolume {
+        geometry: VolumeGeometry::new(dims, parse_nrrd_affine(&fields)?, "mm")?,
+        scalar,
+        endian: if big_endian {
+            Endian::Big
+        } else {
+            Endian::Little
+        },
+        slope: 1.0,
+        inter: 0.0,
+        raw,
+        label_names: parse_nrrd_label_names(&kv),
     })
-}
-
-fn decode_nrrd_voxels(raw: &[u8], typ: &str, big: bool) -> Result<(VoxelBuffer, StorageDtype)> {
-    match typ {
-        "uint8" | "uint8_t" | "uchar" | "unsigned char" => {
-            Ok((VoxelBuffer::U8(raw.to_vec()), StorageDtype::U8))
-        }
-        "int8" | "signed char" => {
-            let mut out = Vec::with_capacity(raw.len());
-            for &b in raw {
-                let v = b as i8;
-                if v < 0 {
-                    return Err(MaskctlError::invalid_format("NRRD contains negative label"));
-                }
-                out.push(v as u8);
-            }
-            Ok((VoxelBuffer::U8(out), StorageDtype::U8))
-        }
-        "uint16" | "uint16_t" | "ushort" | "unsigned short" => {
-            let mut out = Vec::with_capacity(raw.len() / 2);
-            let mut max_v = 0u16;
-            for &c in raw.as_chunks::<2>().0 {
-                let v = if big {
-                    u16::from_be_bytes(c)
-                } else {
-                    u16::from_le_bytes(c)
-                };
-                max_v = max_v.max(v);
-                out.push(v);
-            }
-            if max_v <= 255 {
-                Ok((
-                    VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                    StorageDtype::U16,
-                ))
-            } else {
-                Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-            }
-        }
-        "int16" | "short" => {
-            let mut out = Vec::with_capacity(raw.len() / 2);
-            let mut max_v = 0u16;
-            for &c in raw.as_chunks::<2>().0 {
-                let v = if big {
-                    i16::from_be_bytes(c)
-                } else {
-                    i16::from_le_bytes(c)
-                };
-                if v < 0 {
-                    return Err(MaskctlError::invalid_format("NRRD contains negative label"));
-                }
-                let uv = v as u16;
-                max_v = max_v.max(uv);
-                out.push(uv);
-            }
-            if max_v <= 255 {
-                Ok((
-                    VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                    StorageDtype::U16,
-                ))
-            } else {
-                Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-            }
-        }
-        _ => {
-            let signed = typ.starts_with("int");
-            let mut out = Vec::with_capacity(raw.len() / 4);
-            let mut max_v = 0u16;
-            for &arr in raw.as_chunks::<4>().0 {
-                let val: i64 = if signed {
-                    i64::from(if big {
-                        i32::from_be_bytes(arr)
-                    } else {
-                        i32::from_le_bytes(arr)
-                    })
-                } else {
-                    i64::from(if big {
-                        u32::from_be_bytes(arr)
-                    } else {
-                        u32::from_le_bytes(arr)
-                    })
-                };
-                if !(0..=65535).contains(&val) {
-                    return Err(MaskctlError::invalid_format(format!(
-                        "NRRD label value {val} out of range 0..=65535"
-                    )));
-                }
-                let uv = val as u16;
-                max_v = max_v.max(uv);
-                out.push(uv);
-            }
-            if max_v <= 255 {
-                Ok((
-                    VoxelBuffer::U8(out.into_iter().map(|v| v as u8).collect()),
-                    StorageDtype::U16,
-                ))
-            } else {
-                Ok((VoxelBuffer::U16(out), StorageDtype::U16))
-            }
-        }
-    }
 }
 
 fn parse_vec3_parens(s: &str) -> Result<[f64; 3]> {
