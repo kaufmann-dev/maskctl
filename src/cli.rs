@@ -718,6 +718,9 @@ pub enum Commands {
         /// openings: also report this reference image's values in, beside, and around each opening
         #[arg(long, value_name = "NAME")]
         image: Option<String>,
+        /// openings: list only openings that closed or opened since this revision, widest first
+        #[arg(long, value_name = "REV")]
+        against: Option<u64>,
         /// islands: largest size counted as debris; necks: smallest piece reported (default 100)
         #[arg(long)]
         min_voxels: Option<u64>,
@@ -1229,6 +1232,10 @@ pub enum CheckCmd {
         names: Vec<String>,
         #[arg(long)]
         rev: Option<u64>,
+        /// Also measure every `connected` check in this revision and list the ones that got
+        /// narrower since (only their saved minimum width makes a check fail)
+        #[arg(long, value_name = "REV")]
+        against: Option<u64>,
     },
 }
 
@@ -1927,6 +1934,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             max_area_mm2,
             max_radius_mm,
             image,
+            against,
             min_voxels,
             limit,
             reference,
@@ -1952,6 +1960,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 min_voxels,
                 max_radius_mm,
                 image.as_deref(),
+                against,
                 limit,
                 reference,
                 out.as_deref(),
@@ -1975,7 +1984,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
             }
             CheckCmd::List => api::check_list(&ws),
             CheckCmd::Rm { name } => api::check_rm(&ws, &name),
-            CheckCmd::Run { names, rev } => api::check_run(&ws, &branch, rev, &names),
+            CheckCmd::Run {
+                names,
+                rev,
+                against,
+            } => api::check_run(&ws, &branch, rev, &names, against),
         },
         Commands::Lock {
             max_deviation_mm,

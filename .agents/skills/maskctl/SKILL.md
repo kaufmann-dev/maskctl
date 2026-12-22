@@ -115,6 +115,9 @@ Never edit blindly. Follow this loop:
      maskctl check add covered no-contact --a core --b 0
      maskctl check run --json
      ```
+     `check run --against REV` also measures the earlier revision and lists the
+     openings that got `narrower`; `scan openings --against REV` lists small ones
+     that closed or opened, with or without a check.
      Read `warnings` when adding `connected` checks: they name checks that would
      still pass with the intended opening closed or pinched.
    - **Exact 3D pixel → voxel unprojection**: `maskctl pick <meta.json> U V [U V ...] --json`

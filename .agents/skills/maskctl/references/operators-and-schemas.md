@@ -63,7 +63,9 @@ Each `openings` item reports `radius_vox` as `path` does, `corner_only`, and wit
 `--image` the values `inside`, on both `sides`, and in the surrounding `wall`: an
 opening whose inside looks like its wall is probably false. Its selection is the
 narrowest cross-section, so filling exactly those voxels closes it. Pass `--box`
-on large volumes.
+on large volumes. With `--against REV` only openings that closed or opened since
+that revision are listed, widest first, with `change` in their metrics and the
+counts in `summary.changes`; one that merely moved by up to two voxels is not.
 
 All targeted scans accept `--within SEL`, `--box X0 Y0 Z0 X1 Y1 Z1`,
 `-l/--labels`, `--limit 10`, and `--rev REV`.

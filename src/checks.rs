@@ -124,8 +124,10 @@ pub fn run_checks(
     branch: &str,
     rev: Option<u64>,
     names: &[String],
+    against: Option<u64>,
 ) -> Result<Value> {
     let rev = ws.resolve_rev(branch, rev)?;
+    let earlier = against.map(|r| ws.manifest(r)).transpose()?;
     let mut all = load(ws)?;
     if let Some(n) = names.iter().find(|n| !all.contains_key(*n)) {
         return Err(unknown(n));
@@ -140,16 +142,37 @@ pub fn run_checks(
     }
     let mut results = Vec::new();
     let mut failed = Vec::new();
+    let mut narrower = Vec::new();
     for (name, check) in &all {
         // A check that cannot run (say, its start point is now filled) has not been shown to hold.
-        let (passed, details) = evaluate(ws, branch, rev, check)
+        let (passed, mut details) = evaluate(ws, branch, rev, check)
             .unwrap_or_else(|e| (false, json!({ "error": e.to_string() })));
         if !passed {
             failed.push(name.clone());
         }
+        if let Some(man) = &earlier
+            && let Check::Connected { path, .. } = check
+        {
+            let then = find_path(ws, branch, man, path, Space::Labels)
+                .map(|r| json!({ "connected": r.route.is_some(), "radius_mm": r.route.and_then(|r| r.radius_mm) }))
+                .unwrap_or_else(|e| json!({ "error": e.to_string() }));
+            if width(&details) + 1e-6 < width(&then) {
+                narrower.push(json!({
+                    "name": name,
+                    "before_mm": then["radius_mm"],
+                    "now_mm": details["radius_mm"],
+                    "connected": details["connected"] == true,
+                }));
+            }
+            details["against"] = then;
+        }
         results.push(json!({ "name": name, "passed": passed, "details": details }));
     }
-    let out = json!({ "revision": rev, "failed": failed, "results": results });
+    let mut out = json!({ "revision": rev, "failed": failed, "results": results });
+    if let Some(r) = against {
+        out["against"] = json!(r);
+        out["narrower"] = json!(narrower);
+    }
     if failed.is_empty() {
         Ok(out)
     } else {
@@ -163,6 +186,14 @@ pub fn run_checks(
             ),
             out,
         ))
+    }
+}
+
+/// How wide a measured way is. One without any solid voxel in range has no `radius_mm`.
+fn width(way: &Value) -> f64 {
+    match way["connected"] == true {
+        true => way["radius_mm"].as_f64().unwrap_or(f64::INFINITY),
+        false => 0.0,
     }
 }
 

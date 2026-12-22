@@ -1224,3 +1224,102 @@ fn diff_spots_ranks_deep_changes_first_and_shows_them_inside_closed_objects() {
         json!([])
     );
 }
+
+#[test]
+fn openings_and_checks_compare_with_an_earlier_revision() {
+    // A 10-thick wall across uneven voxels, with holes given as (y, z) ranges.
+    let hole = |y: usize, z: usize, at: [usize; 2], n: usize| {
+        (at[0]..at[0] + n).contains(&y) && (at[1]..at[1] + n).contains(&z)
+    };
+    let wall = |x: usize| (5..15).contains(&x);
+    let dims = [20usize, 40, 30];
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace_at(dir.path(), [20, 40, 30], [0.5, 0.6, 0.75], |x, y, z| {
+        let (x, y, z) = (x as usize, y as usize, z as usize);
+        let open = hole(y, z, [5, 5], 1) // gets a plug at its far end
+            || hole(y, z, [12, 5], 3) // gets narrower
+            || hole(y, z, [20, 5], 1) // moves by a voxel
+            || hole(y, z, [28, 5], 1); // stays
+        u8::from(wall(x) && !open)
+    });
+    let file = dir.path().join("a.npy");
+    write_labels(&file, dims, |x, y, z| {
+        let open = (hole(y, z, [5, 5], 1) && x < 13)
+            || hole(y, z, [13, 6], 1)
+            || hole(y, z, [21, 5], 1)
+            || hole(y, z, [28, 5], 1)
+            || hole(y, z, [28, 20], 2);
+        u8::from(wall(x) && !open)
+    });
+    for (name, y) in [("plugged", "5"), ("tight", "13"), ("same", "28")] {
+        let z = if name == "tight" { "6" } else { "5" };
+        ok(&ws, &["select", name, "--box", "7", y, z, "7", y, z]);
+        let way = ["--from", "0", "20", "15", "--to", "19", "20", "15"];
+        let via = ["--via", name];
+        ok(
+            &ws,
+            &[&["check", "add", name, "connected"], &way[..], &via].concat(),
+        );
+    }
+    ok(&ws, &["import", file.to_str().unwrap()]);
+
+    let v = ok(
+        &ws,
+        &[
+            "scan",
+            "openings",
+            "--max-radius-mm",
+            "1.5",
+            "--against",
+            "0",
+        ],
+    );
+    let found: Vec<_> = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["metrics"]["change"].as_str().unwrap(), &i["bbox"]["min"]))
+        .collect();
+    assert_eq!(
+        v["summary"]["changes"],
+        json!({ "closed": 1, "opened": 1 }),
+        "{found:?}"
+    );
+    assert_eq!(
+        (found[0].0, &found[0].1[2]),
+        ("opened", &json!(20)),
+        "{found:?}"
+    );
+    assert_eq!(
+        (found[1].0, &found[1].1[1]),
+        ("closed", &json!(5)),
+        "{found:?}"
+    );
+    let v = ok(
+        &ws,
+        &[
+            "scan",
+            "openings",
+            "--max-radius-mm",
+            "1.5",
+            "--against",
+            "1",
+        ],
+    );
+    assert_eq!(v["total_found"], 0, "{v}");
+
+    // A narrower way is reported but only a missing one fails.
+    let v = ok(&ws, &["check", "run", "tight", "same", "--against", "0"]);
+    assert_eq!(v["narrower"].as_array().unwrap().len(), 1, "{v}");
+    let n = &v["narrower"][0];
+    let mm = |key: &str| (100.0 * n[key].as_f64().unwrap()).round();
+    assert_eq!(n["name"], "tight");
+    assert_eq!((mm("before_mm"), mm("now_mm")), (120.0, 60.0), "{v}");
+    let v = fails(&ws, &["check", "run", "--against", "0"], 3, "checks_failed");
+    let gone = &v["error"]["narrower"][0];
+    assert_eq!(
+        (&gone["name"], &gone["connected"]),
+        (&json!("plugged"), &json!(false)),
+        "{v}"
+    );
+}

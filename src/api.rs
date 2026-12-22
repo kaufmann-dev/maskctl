@@ -1664,6 +1664,7 @@ pub fn scan(
     min_voxels: Option<u64>,
     max_radius_mm: Option<f64>,
     image: Option<&str>,
+    against: Option<u64>,
     limit: usize,
     reference_rev: Option<u64>,
     out_dir: Option<&Path>,
@@ -1774,6 +1775,7 @@ pub fn scan(
             roi_box,
             max_radius_mm,
             image,
+            against,
             limit,
         )?)?),
         "contacts" => Ok(serde_json::to_value(scan_contacts(
@@ -1857,8 +1859,9 @@ pub fn check_run(
     branch: &str,
     rev: Option<u64>,
     names: &[String],
+    against: Option<u64>,
 ) -> Result<Value> {
-    run_checks(ws, branch, rev, names)
+    run_checks(ws, branch, rev, names, against)
 }
 
 // --------------------------------------------------------------------------- Edit lock & landmarks
