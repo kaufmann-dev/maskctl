@@ -560,3 +560,60 @@ fn necks_finds_pieces_on_thin_attachments_only() {
     assert_eq!(v["total_found"], 1, "{v}");
     assert_eq!(v["items"][0]["metrics"]["neck_area_mm2"], 0.25);
 }
+
+#[test]
+fn free_camera_looks_where_told_and_pick_agrees() {
+    // A closed room with a `core` patch in the middle of three walls.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [31, 31, 31], |x, y, z| {
+        let edge = [x, y, z].iter().any(|&v| v == 0 || v == 30);
+        let mid = |a: u32, b: u32| (13..=17).contains(&a) && (13..=17).contains(&b);
+        let patch = (x == 30 && mid(y, z)) || (y == 30 && mid(x, z)) || (z == 30 && mid(x, y));
+        u8::from(edge) * (1 + u8::from(patch))
+    });
+    let shot = |yaw: &str, pitch: &str| -> Value {
+        let cam = [
+            "render", "--camera", "15", "15", "15", "--yaw", yaw, "--pitch", pitch,
+        ];
+        let r = ok(&ws, &[&cam[..], &["--fov", "90", "--size", "200"]].concat());
+        let meta = r["meta"].as_str().unwrap();
+        let side: Value = serde_json::from_str(&std::fs::read_to_string(meta).unwrap()).unwrap();
+        let vp: Vec<f64> = serde_json::from_value(side["tiles"][0]["viewport"].clone()).unwrap();
+        let px = |fx: f64, fy: f64| {
+            [
+                (vp[0] + fx * vp[2]).to_string(),
+                (vp[1] + fy * vp[3]).to_string(),
+            ]
+        };
+        // Center, then right of center, then above center.
+        let pts = [px(0.5, 0.5), px(0.9, 0.5), px(0.5, 0.1)].concat();
+        let args: Vec<&str> = ["pick", meta]
+            .into_iter()
+            .chain(pts.iter().map(String::as_str))
+            .collect();
+        ok(&ws, &args)["picks"].clone()
+    };
+    for (yaw, pitch, center) in [
+        ("0", "0", [15, 30, 15]),
+        ("90", "0", [30, 15, 15]),
+        ("0", "90", [15, 15, 30]),
+    ] {
+        let p = shot(yaw, pitch);
+        assert_eq!(p[0]["voxel"], json!(center), "yaw {yaw} pitch {pitch}: {p}");
+        assert_eq!(p[0]["label"], 2);
+        assert_eq!(p[1]["label"], 1);
+    }
+    // Facing anterior, image right is +X and image up is +Z.
+    let p = shot("0", "0");
+    assert!(
+        p[1]["voxel"][0].as_u64() > Some(24) && p[1]["voxel"][2] == 15,
+        "{p}"
+    );
+    assert!(
+        p[2]["voxel"][2].as_u64() > Some(24) && p[2]["voxel"][0] == 15,
+        "{p}"
+    );
+    assert_eq!(shot("-90", "0")[0]["voxel"], json!([0, 15, 15]));
+
+    fails(&ws, &["render", "--camera", "0", "15", "15"], 2, "usage");
+}

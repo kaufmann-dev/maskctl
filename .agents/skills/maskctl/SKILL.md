@@ -81,6 +81,9 @@ Never edit blindly. Follow this loop:
      alignment comes from the affines. Purple = no data there, so never read it
      as "dark". Pass `--no-data VALUE` to `image add` if the file pads with a
      fixed value. `--compare REV` shows two revisions side by side.
+   - **Look around inside a cavity**:
+     `maskctl render --camera 140 90 60 --yaw 90 --pitch -10 --json` (yaw 0 =
+     anterior, 90 = right; pitch 90 = superior), then `pick` on the result.
    - **Is it open or sealed?**
      ```sh
      maskctl path --from 120 80 60 --to 160 80 60 --box 100 60 40 180 100 80 --json

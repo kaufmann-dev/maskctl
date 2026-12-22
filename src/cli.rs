@@ -23,6 +23,7 @@ use crate::ops::seam::BlendSeamParams;
 use crate::ops::sharpen::{SharpenMode, SharpenParams};
 use crate::ops::smooth::{SmoothMethod, SmoothParams};
 use crate::ops::straighten::{StraightenMode, StraightenParams, WarpHandle};
+use crate::render::camera::FreeCamera;
 use crate::render::raycast::RenderMode;
 use crate::selection::{IntensityFilter, SelectMode, SelectOp, SelectStep};
 use crate::store::workspace::{DEFAULT_WORKSPACE_DIR, Workspace};
@@ -426,6 +427,29 @@ pub enum Commands {
         auto: bool,
         #[arg(long)]
         perspective: bool,
+        /// Put the camera at voxel X Y Z (perspective), e.g. inside a cavity; aim with --yaw/--pitch
+        #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"], allow_hyphen_values = true,
+              conflicts_with_all = ["view", "target", "world_target", "azimuth", "elevation", "radius", "auto", "perspective"])]
+        camera: Option<Vec<f64>>,
+        /// Degrees: 0 looks anterior (+Y), 90 right (+X), 180 posterior, -90 left
+        #[arg(
+            long,
+            requires = "camera",
+            default_value_t = 0.0,
+            allow_hyphen_values = true
+        )]
+        yaw: f64,
+        /// Degrees: 90 looks straight superior (+Z), -90 inferior
+        #[arg(
+            long,
+            requires = "camera",
+            default_value_t = 0.0,
+            allow_hyphen_values = true
+        )]
+        pitch: f64,
+        /// Vertical field of view in degrees
+        #[arg(long, requires = "camera", default_value_t = 70.0)]
+        fov: f64,
         #[arg(long)]
         ticks: bool,
         #[arg(long)]
@@ -1500,6 +1524,10 @@ fn dispatch(cli: Cli) -> Result<Value> {
             against,
             auto,
             perspective,
+            camera,
+            yaw,
+            pitch,
+            fov,
             ticks,
             rev,
             output,
@@ -1518,6 +1546,17 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 }
                 None => None,
             };
+            if !(1.0..=170.0).contains(&fov) {
+                return Err(MaskctlError::usage(
+                    "--fov must be between 1 and 170 degrees",
+                ));
+            }
+            let free_camera = camera.map(|v| FreeCamera {
+                voxel: [v[0], v[1], v[2]],
+                yaw_deg: yaw,
+                pitch_deg: pitch,
+                fov_deg: fov,
+            });
             api::render(
                 &ws,
                 &branch,
@@ -1540,6 +1579,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 against,
                 auto,
                 perspective,
+                free_camera,
                 ticks,
                 rev,
                 output.as_deref(),

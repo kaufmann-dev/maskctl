@@ -52,7 +52,8 @@ use crate::ops::straighten::{
     straighten_sdf, warp_sdf_rbf,
 };
 use crate::render::camera::{
-    direction_from_angles, fit_half_height, look_at, orbit_cameras, overview_cameras,
+    Camera, FreeCamera, direction_from_angles, fit_half_height, look_at, orbit_cameras,
+    overview_cameras,
 };
 use crate::render::compose::{
     LegendEntry, RenderSidecar, Tile3D, compose_3d_sheet, compose_slice_sheet, read_sidecar,
@@ -492,6 +493,7 @@ pub fn render(
     against_rev: Option<u64>,
     auto: bool,
     perspective: bool,
+    free_camera: Option<FreeCamera>,
     ticks: bool,
     rev: Option<u64>,
     output: Option<&Path>,
@@ -546,7 +548,9 @@ pub fn render(
     let (wmin_a, wmax_a) = man.geometry.voxel_box_to_world_bounds(frame_box);
     let wmin = DVec3::from_array(wmin_a);
     let wmax = DVec3::from_array(wmax_a);
-    let focus = if let Some(tw) = target_world {
+    let focus = if let Some(fc) = free_camera {
+        DVec3::from_array(man.geometry.voxel_to_world(fc.voxel))
+    } else if let Some(tw) = target_world {
         DVec3::from_array(tw)
     } else if let Some(tv) = target_voxel {
         DVec3::from_array(man.geometry.voxel_to_world(tv))
@@ -583,7 +587,33 @@ pub fn render(
         against_man,
     )?;
 
-    let (cams, cols) = if auto || view == "view" || azimuth.is_some() || elevation.is_some() {
+    let (cams, cols) = if let Some(fc) = free_camera {
+        let (fwd, up) = fc.directions();
+        let ahead = scene.trace_ray(focus, fwd);
+        let at = fc.voxel.map(|v| v.round());
+        if let Some(hit) = &ahead
+            && hit.voxel.map(f64::from) == at
+        {
+            return Err(MaskctlError::usage(format!(
+                "--camera {:?} is inside label {}; move it into open space or hide that label",
+                fc.voxel, hit.label
+            )));
+        }
+        // Focus on what the view center shows, so the scale bar is true there.
+        let distance = ahead.map_or(10.0, |h| (h.hit_world - focus).length().max(1e-3));
+        let cam = Camera {
+            position: focus.to_array(),
+            focal_point: (focus + fwd * distance).to_array(),
+            view_up: up.to_array(),
+            parallel: false,
+            parallel_scale: 1.0,
+            view_angle_deg: fc.fov_deg,
+            width: size,
+            height: size,
+        };
+        let label = format!("yaw {:.0} pitch {:.0}", fc.yaw_deg, fc.pitch_deg);
+        (vec![("camera".to_string(), label, cam)], 1usize)
+    } else if auto || view == "view" || azimuth.is_some() || elevation.is_some() {
         let (az, el) = if auto {
             auto_camera_angles(&scene, focus, frame_radius)
         } else {
@@ -665,6 +695,11 @@ pub fn render(
         &legend,
     );
 
+    let view = if free_camera.is_some() {
+        "camera"
+    } else {
+        view
+    };
     let png_path: PathBuf = match output {
         Some(p) => p.to_path_buf(),
         None => ws.next_render_path(&format!("{view}-{}-r{r}", mode.as_str())),

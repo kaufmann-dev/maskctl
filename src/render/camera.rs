@@ -81,6 +81,30 @@ impl Camera {
     }
 }
 
+/// A camera placed at an exact spot, e.g. inside a cavity.
+#[derive(Clone, Copy, Debug)]
+pub struct FreeCamera {
+    pub voxel: [f64; 3],
+    /// `0` looks toward anterior (`+Y`), `90` toward right (`+X`), in RAS+ world space.
+    pub yaw_deg: f64,
+    /// `90` looks straight toward superior (`+Z`).
+    pub pitch_deg: f64,
+    /// Vertical field of view.
+    pub fov_deg: f64,
+}
+
+impl FreeCamera {
+    /// Unit `(forward, up)`; well defined even when looking straight up or down.
+    pub fn directions(&self) -> (DVec3, DVec3) {
+        let (sy, cy) = self.yaw_deg.to_radians().sin_cos();
+        let (sp, cp) = self.pitch_deg.to_radians().sin_cos();
+        (
+            DVec3::new(sy * cp, cy * cp, sp),
+            DVec3::new(-sy * sp, -cy * sp, cp),
+        )
+    }
+}
+
 /// Convert `(azimuth_deg, elevation_deg)` to `(to_camera_unit, safe_up_unit)` in RAS+.
 /// `(0, 0)` looks from `+Y` (anterior) with `+Z` (superior) up; `(90, 0)` looks from `+X` (right).
 pub fn direction_from_angles(azimuth_deg: f64, elevation_deg: f64) -> (DVec3, DVec3) {
