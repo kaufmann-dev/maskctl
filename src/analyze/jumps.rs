@@ -1,4 +1,4 @@
-//! Surface-normal-aware `>1` voxel contour jump detector & CT stair-step terrace detector.
+//! Surface-normal-aware `>1` voxel contour jump detector & slice stair-step terrace detector.
 
 use std::collections::BTreeMap;
 
@@ -289,7 +289,7 @@ fn compute_slice_axis_jumps(
     out
 }
 
-/// Measure directional CT stair-stepping terrace score along `axis` (`0=x, 1=y, 2=z`).
+/// Measure directional slice stair-stepping terrace score along `axis` (`0=x, 1=y, 2=z`).
 /// Returns `(score, flat_terrace_voxels, per_voxel_severity_map)`.
 pub fn compute_stairstep_map(
     fg: &[bool],
@@ -309,7 +309,7 @@ pub fn compute_stairstep_map(
     // For every surface voxel exposed orthogonally to `axis`, count how many consecutive slices
     // along `axis` maintain the exact same foreground/air transition (a vertical terrace wall),
     // AND whether it terminates in a lateral step. Long flat walls of length `>= min_run` that end
-    // in a step are the exact volumetric signature of CT slice stair-stepping!
+    // in a step are the exact volumetric signature of slice stair-stepping!
     let (u_dim, v_dim) = match axis {
         0 => (ny, nz),
         1 => (nx, nz),
@@ -324,7 +324,7 @@ pub fn compute_stairstep_map(
     };
 
     // Compute smooth surface normals so genuine vertical walls (`|n_axis| ~ 0`) aren't confused
-    // with CT stair-step terraces on sloped surfaces (`|n_axis| >= 0.18`)!
+    // with slice stair-step terraces on sloped surfaces (`|n_axis| >= 0.18`)!
     let phi = sdf_3d(fg, dims, [1.0, 1.0, 1.0]);
     let smooth_phi = gaussian_blur_3d(&phi, dims, [2.5, 2.5, 2.5]);
     let normals = gradient_normals_3d(&smooth_phi, dims, [1.0, 1.0, 1.0]);

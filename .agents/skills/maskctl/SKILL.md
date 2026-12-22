@@ -1,11 +1,11 @@
 ---
 name: maskctl
-description: Use the maskctl CLI to inspect, diagnose, and surgically edit binary and multi-label 3D medical volumes (.nii, .nii.gz, .nrrd, .mha) headlessly via pure-CPU 3D raycasts, annotated 2D slice filmstrips, parameter sweeps, continuous SDF operators, custom Python/NumPy ROI scripts, and parallel /swarm branches, claims, merges, and patches. Use when the user asks to inspect, clean, destep, dejump, blend fusion seams, heal thin-wall holes, sharpen teeth, straighten a nasal septum, sculpt, relabel, or swarm-edit 3D medical labelmaps with maskctl.
+description: Use the maskctl CLI to inspect, diagnose, and surgically edit binary and multi-label 3D volumes (.nii, .nii.gz, .nrrd, .mha) headlessly via pure-CPU 3D raycasts, annotated 2D slice filmstrips, parameter sweeps, continuous SDF operators, custom Python/NumPy ROI scripts, and parallel /swarm branches, claims, merges, and patches. Use when the user asks to inspect, clean, destep, dejump, blend fusion seams, heal thin-wall holes, sharpen ridges, straighten thin walls, sculpt, relabel, or swarm-edit 3D labelmaps with maskctl.
 ---
 
 # maskctl
 
-Operate the installed `maskctl` CLI on binary and multi-label 3D medical
+Operate the installed `maskctl` CLI on binary and multi-label 3D
 volumes (`.nii`, `.nii.gz`, `.nrrd`, `.mha`). For exact `--sweep` parameter
 names, `sculpt`/`pipeline`/`warp`/`exec` JSON schemas, all 11 render modes,
 `scan` kinds, and full error recovery, read
@@ -52,7 +52,7 @@ Never edit blindly. Follow this loop:
 2. **Quantify defects before editing**:
    ```sh
    maskctl scan --json
-   maskctl scan jumps --labels skull --axis auto --json
+   maskctl scan jumps --labels shell --axis auto --json
    ```
    Omit `KIND` for a cached full-volume QA summary; pass `jumps`, `stairsteps`,
    `islands`, `cavities`, `thin`, `spikes`, `contacts`, `symmetry`, or
@@ -60,8 +60,8 @@ Never edit blindly. Follow this loop:
    and get a ready-to-run `next` command.
 3. **Choose the right visual or quantitative view**:
    - **Terraces & fusion seams**: `maskctl render --mode raking --view overview --json`
-   - **Multi-label / isolated anatomy**: `maskctl render --mode labels --view overview --json` or `--labels teeth_upper --view orbit --mode smooth` (add `--hide`, `--ghost`, `--cut-plane AXIS POS +|-`, `--clip`, `--clip-box`, `--compare REV`, `--against REV`, `--auto`).
-   - **Internal anatomy & direct voxel coordinates**:
+   - **Multi-label / isolated label**: `maskctl render --mode labels --view overview --json` or `--labels core --view orbit --mode smooth` (add `--hide`, `--ghost`, `--cut-plane AXIS POS +|-`, `--clip`, `--clip-box`, `--compare REV`, `--against REV`, `--auto`).
+   - **Interior & direct voxel coordinates**:
      ```sh
      maskctl slice --axis coronal --range 155 235 --count 9 \
        --box 270 155 190 345 235 290 --grid --json
@@ -75,11 +75,11 @@ Never edit blindly. Follow this loop:
    - **Exact 3D pixel → voxel unprojection**: `maskctl pick <meta.json> U V [U V ...] --json`
      returns `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`,
      `face_normal`, and `smooth_normal`.
-   - **Zero-image jump/step profile**: `maskctl profile --axis y --along z --at 307 --range 380 440 --side min --label skull --json`
+   - **Zero-image jump/step profile**: `maskctl profile --axis y --along z --at 307 --range 380 440 --side min --label shell --json`
      prints exact contour heights, `jumps_gt1`, and `max_step`.
 4. **Target with named selections**:
    ```sh
-   maskctl select vault --slab z 340 555 --label skull --json
+   maskctl select upper --slab z 340 555 --label shell --json
    ```
    Supports `--box`, `--world-box`, `--sphere`, `--world-sphere`, `--slab`,
    `--halfspace`, `--label`, `--component X Y Z`, `--contact A B RAD`,
@@ -103,8 +103,8 @@ Never edit blindly. Follow this loop:
    - Note: committing anything else on the branch invalidates pending previews
      (`branch_head_moved`, exit `1`).
 6. **Guard, verify, and export**:
-   - Protect untouched anatomy globally with
-     `maskctl lock --max-deviation-mm 2.0 --protect-label mandible --json`
+   - Protect everything else globally with
+     `maskctl lock --max-deviation-mm 2.0 --protect-label core --json`
      (clear with `maskctl lock --off --json`), and add per-edit
      `--preserve-connectivity` or `--guard-min-thickness-mm` where needed.
    - Verify with `maskctl diff 0 <head> --json` and
@@ -117,53 +117,53 @@ Never edit blindly. Follow this loop:
 
 ## Operator Selection Guide
 
-| Task                                       | Command & key flags                                                                                               |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------- |
-| Remove CT slice stair-stepping             | `destep -s SEL --axis z\|y\|x\|auto` (or `--normal NX NY NZ`) `--sweep sigma_axis=1.5,2.5,3.5`                    |
-| Blend scan-fusion registration seams/lips  | `blend-seam --seam-box X0 Y0 Z0 X1 Y1 Z1 --band-mm 8.0` (or repeatable `--axis-plane AXIS COORD` / `--plane ...`) |
-| Repair `>1`-voxel contour jumps            | `scan jumps` → `dejump -s scan.jumps.1 --axis auto --mode strict-ramp --max-shift-mm 1.2`                         |
-| Heal small through-holes in thin plates    | `clean -s SEL --heal-holes --max-hole-mm 4.0 --hole-axis x\|y\|z`                                                 |
-| Drop islands, fill cavities, fix pinches   | `clean -s SEL --drop-islands --min-voxels N --fill-cavities --despeckle 2 --fix-pinches`                          |
-| Sharpen tooth cusps & interdental grooves  | `sharpen -s SEL --crevice-boost 1.6 --ridge-boost 1.2 --sweep strength=0.8,1.5,2.2`; optional `--mode crevices`   |
-| Straighten nasal septum / thin curved wall | `straighten -s SEL --symmetry-plane --mode shift --feather-mm 2.4 --sweep strength=0.5,0.8,1.0`                   |
-| Volume-preserving smoothing                | `smooth -s SEL --method taubin\|gaussian\|mean-curvature\|median --sigma-mm 0.8 --iterations 3`                   |
-| Exact 3D Euclidean morphology              | `morph -s SEL --op dilate\|erode\|open\|close --radius-mm 0.8`                                                    |
-| Precision geometric carving / painting     | `sculpt -l LABEL --stdin` (or `--sphere`, `--bridge`, `--chisel`)                                                 |
-| Smooth RBF warp or bilateral mirroring     | `warp -s SEL --stdin` (handles) or `warp -s SEL --mirror-symmetry --copy-side pos\|neg`                           |
-| Chain SDF ops with single quantization     | `pipeline -s SEL --steps '[...]'`                                                                                 |
-| Custom Python/NumPy math on padded ROI     | `exec -s SEL --pad 8 --with-sdf --preview -- python3 -c '...'`                                                    |
-| Manage labels or split fused structures    | `labels list\|create\|rename\|merge\|delete\|relabel\|separate`                                                   |
-| Supersample / change isotropic voxel grid  | `resample --spacing-mm 0.2` (`--preview` checks resulting dimensions/voxels first)                                |
-| Place craniometric landmarks & export      | `landmark set NAME --at X Y Z`, `landmark measure`, `landmark export out.mrk.json`                                |
+| Task                                      | Command & key flags                                                                                               |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Remove slice stair-stepping               | `destep -s SEL --axis z\|y\|x\|auto` (or `--normal NX NY NZ`) `--sweep sigma_axis=1.5,2.5,3.5`                    |
+| Blend scan-fusion registration seams/lips | `blend-seam --seam-box X0 Y0 Z0 X1 Y1 Z1 --band-mm 8.0` (or repeatable `--axis-plane AXIS COORD` / `--plane ...`) |
+| Repair `>1`-voxel contour jumps           | `scan jumps` → `dejump -s scan.jumps.1 --axis auto --mode strict-ramp --max-shift-mm 1.2`                         |
+| Heal small through-holes in thin plates   | `clean -s SEL --heal-holes --max-hole-mm 4.0 --hole-axis x\|y\|z`                                                 |
+| Drop islands, fill cavities, fix pinches  | `clean -s SEL --drop-islands --min-voxels N --fill-cavities --despeckle 2 --fix-pinches`                          |
+| Sharpen ridges & grooves                  | `sharpen -s SEL --crevice-boost 1.6 --ridge-boost 1.2 --sweep strength=0.8,1.5,2.2`; optional `--mode crevices`   |
+| Straighten a thin curved wall             | `straighten -s SEL --symmetry-plane --mode shift --feather-mm 2.4 --sweep strength=0.5,0.8,1.0`                   |
+| Volume-preserving smoothing               | `smooth -s SEL --method taubin\|gaussian\|mean-curvature\|median --sigma-mm 0.8 --iterations 3`                   |
+| Exact 3D Euclidean morphology             | `morph -s SEL --op dilate\|erode\|open\|close --radius-mm 0.8`                                                    |
+| Precision geometric carving / painting    | `sculpt -l LABEL --stdin` (or `--sphere`, `--bridge`, `--chisel`)                                                 |
+| Smooth RBF warp or bilateral mirroring    | `warp -s SEL --stdin` (handles) or `warp -s SEL --mirror-symmetry --copy-side pos\|neg`                           |
+| Chain SDF ops with single quantization    | `pipeline -s SEL --steps '[...]'`                                                                                 |
+| Custom Python/NumPy math on padded ROI    | `exec -s SEL --pad 8 --with-sdf --preview -- python3 -c '...'`                                                    |
+| Manage labels or split fused structures   | `labels list\|create\|rename\|merge\|delete\|relabel\|separate`                                                   |
+| Supersample / change isotropic voxel grid | `resample --spacing-mm 0.2` (`--preview` checks resulting dimensions/voxels first)                                |
+| Place named landmarks & export            | `landmark set NAME --at X Y Z`, `landmark measure`, `landmark export out.mrk.json`                                |
 
 ## Critical Gotchas (Read Before Editing)
 
 - **`destep` feature & thickness protection**: `--protect-features` is ON by
-  default (freezes teeth, orbital rims, foramina); pass `--no-protect-features`
-  only inside broad smooth zones like a cranial vault. `--min-thickness-mm`
+  default (freezes tips, rims, small openings); pass `--no-protect-features`
+  only inside broad, smooth zones. `--min-thickness-mm`
   (default `1.4`) strictly prevents inward erosion at or below the threshold.
   `--band AXIS FROZEN_VOX FULL_VOX` uses **voxel coordinates** (not physical
   mm).
 - **`blend-seam` bounded vs unbounded planes**: For a partial-FOV scan fused
-  inside a wider scan (e.g., CBCT inside CT), prefer `--seam-box` over infinite
+  inside a wider scan (a smaller scan inside a larger one), prefer `--seam-box` over infinite
   `--axis-plane`: it automatically derives
   finite interior faces so no blending stripe leaks past the FOV corners. Uses
-  4th-order curvature-preserving Twicing fairing (zero dome grooving) and edits
+  4th-order curvature-preserving Twicing fairing (no grooves on curved surfaces) and edits
   nothing outside `±band_mm`.
 - **`straighten` + `--thin` trap**: Do NOT filter the selection with `--thin`
-  when a septum has a thick bony spur — excluding the spur core makes
+  when a wall has a thick bump — excluding the bump makes
   `straighten` treat it as a pinned external attachment! `straighten --mode shift`
-  already isolates the central septum cluster and ignores lateral turbinates
+  already isolates the central wall and ignores neighboring walls
   automatically. Switch to `--mode rebuild --thickness-mm 1.0` only when the
-  septum has perforations or missing bone.
+  wall has perforations or missing pieces.
 - **`clean --heal-holes` axis**: Pass `--hole-axis` matching the wall normal
-  (e.g., `x` for nasal septum, `z` for orbital floor / cribriform plate) so
+  (e.g., `x` for a wall facing left-right, `z` for a floor) so
   anisotropic pancake closing heals perforations along the wall's tangent plane
-  without thickening bone or bridging across airways.
+  without thickening the wall or bridging neighboring gaps.
 - **`exec` does NOT auto-expand into air**: Built-in SDF operators (`destep`,
   `blend-seam`, `dejump`, `smooth`, `sharpen`, `straighten`, `morph`,
   `pipeline`) expand `active` into adjacent background air within `reach_vox`
-  so label-filtered selections (`select --label skull`) can shift surfaces
+  so label-filtered selections (`select --label shell`) can shift surfaces
   outward. **`exec` writes ONLY where `MASKCTL_ACTIVE == 1`**. If a Python
   script must grow or shift a label outward into air, use a spatial `--box` or
   `--dilate` the selection first. Arrays are C-order `(nx, ny, nz)` (`arr[x,y,z]`)
@@ -182,12 +182,12 @@ Never edit blindly. Follow this loop:
    one branch per worker, and visually verifies the partition:
    ```sh
    maskctl init fused.nii.gz --json
-   maskctl claim set vault  --owner w-vault  --box 100 80 340 500 610 565 --labels skull --json
-   maskctl claim set teeth  --owner w-teeth  --labels teeth_upper,teeth_lower --json
-   maskctl claim set septum --owner w-septum --box 265 130 185 350 265 305 --labels skull --json
-   maskctl branch create vault  --claim vault  --owner w-vault  --json
-   maskctl branch create teeth  --claim teeth  --owner w-teeth  --json
-   maskctl branch create septum --claim septum --owner w-septum --json
+   maskctl claim set upper --owner w-upper --box 100 80 340 500 610 565 --labels shell --json
+   maskctl claim set core  --owner w-core  --labels core --json
+   maskctl claim set plate --owner w-plate --box 265 130 185 350 265 305 --labels shell --json
+   maskctl branch create upper --claim upper --owner w-upper --json
+   maskctl branch create core  --claim core  --owner w-core  --json
+   maskctl branch create plate --claim plate --owner w-plate --json
    maskctl render --mode claims --view overview --json
    ```
 2. **Each Worker** sets `MASKCTL_BRANCH=<name>` (or passes `-b <name>`):
@@ -200,9 +200,9 @@ Never edit blindly. Follow this loop:
    `maskctl render --mode branches --json`, then runs O(changed-chunks) exact
    3-way merges:
    ```sh
-   maskctl merge vault  --into main --json
-   maskctl merge teeth  --into main --json
-   maskctl merge septum --into main --json
+   maskctl merge upper --into main --json
+   maskctl merge core  --into main --json
+   maskctl merge plate --into main --json
    maskctl scan --reference 0 --out qa/ --json
    maskctl export edited.nii.gz --json
    ```
@@ -213,7 +213,7 @@ Never edit blindly. Follow this loop:
 ### Mode B: Isolated Clones (`workspace: "share"` / `"branch"`)
 
 - Worker exports its sparse LZ4 delta:
-  `maskctl patch export -o teeth.maskpatch --json`
+  `maskctl patch export -o core.maskpatch --json`
 - Coordinator applies onto `main` with 3-way conflict detection:
-  `maskctl patch apply teeth.maskpatch --json` (supports `--dry-run` and
+  `maskctl patch apply core.maskpatch --json` (supports `--dry-run` and
   `--strategy`).

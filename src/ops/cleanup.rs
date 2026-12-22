@@ -92,8 +92,8 @@ pub fn clean_mask(
     if params.heal_holes && params.max_hole_mm > 0.0 {
         // Anisotropic pancake morphological closing: bridges small through-holes along the thin
         // wall's two tangent axes (`r_tan = 0.5 * max_hole_mm`) while staying ultra-tight along
-        // the wall normal (`r_nrm = 1.6 * spacing[normal_ax]`) so untouched bone never thickens
-        // and neighboring parallel walls/turbinates never fuse!
+        // the wall normal (`r_nrm = 1.6 * spacing[normal_ax]`) so untouched material never thickens
+        // and neighboring parallel walls never fuse!
         let n_ax = params.hole_axis.unwrap_or_else(|| {
             if dims[0] <= dims[1] && dims[0] <= dims[2] {
                 0

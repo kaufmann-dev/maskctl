@@ -80,10 +80,7 @@ impl VisibilityFilter {
         {
             return false;
         }
-        if self.hide_labels.contains(&lbl) {
-            return false;
-        }
-        true
+        !self.hide_labels.contains(&lbl)
     }
 
     #[inline]
@@ -662,7 +659,7 @@ impl RayScene {
         // Lighting directions in RAS+ world space.
         let (key_dir, fill_dir, rim_dir) = if mode == RenderMode::Raking {
             // Harsh low-angle grazing light (mostly horizontal / slightly from above) to make
-            // CT stair-step terraces cast strong shading bands!
+            // slice stair-step terraces cast strong shading bands!
             let key = (right * 0.65 + up * 0.72 + view_dir_w * 0.24).normalize();
             let fill = (-right * 0.7 - up * 0.3 + view_dir_w * 0.15).normalize();
             let rim = (-up * 0.8 + view_dir_w * 0.3).normalize();

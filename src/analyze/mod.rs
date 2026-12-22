@@ -154,7 +154,7 @@ pub fn scan_islands(
             if is_debris {
                 total_debris += 1;
             }
-            // Rank debris first (largest first so detached anatomy is immediately visible),
+            // Rank debris first (largest first so detached pieces is immediately visible),
             // then main bodies (largest first).
             let tier = if is_debris { 0 } else { 1 };
             let sort_key = u64::MAX - cnt;
@@ -328,7 +328,7 @@ pub fn scan_cavities(
     })
 }
 
-/// Scan for thin walls (`< min_mm`) such as the nasal septum or orbital floor.
+/// Scan for thin walls (`< min_mm`).
 #[allow(clippy::too_many_arguments)]
 pub fn scan_thin(
     ws: &Workspace,

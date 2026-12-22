@@ -1,7 +1,7 @@
 //! Scan-fusion seamline blending (`blend-seam`) across one or more 3D fusion planes.
 //!
-//! Eliminates registration steps, lips, and resolution transitions along CBCT/CT fusion
-//! boundaries on both exterior and interior bone surfaces while leaving bone outside
+//! Eliminates registration steps, lips, and resolution transitions along scan-fusion
+//! boundaries on both exterior and interior surfaces while leaving voxels outside
 //! `±band_mm` untouched.
 
 use glam::DVec3;
@@ -17,7 +17,7 @@ pub struct SeamPlane {
     pub origin_voxel: [f64; 3],
     pub normal_voxel: [f64; 3],
     /// Optional finite bounding box `(min_voxel, max_voxel)` restricting where this seam face
-    /// is active (e.g., an L-shaped CBCT-inside-CT fusion FOV boundary). Outside `bounds_voxel`,
+    /// is active (e.g., an L-shaped smaller-scan-inside-larger fusion boundary). Outside `bounds_voxel`,
     /// distance grows smoothly from the face edge so no stripe is created past the FOV corner.
     #[serde(default)]
     pub bounds_voxel: Option<([f64; 3], [f64; 3])>,

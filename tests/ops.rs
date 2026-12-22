@@ -18,11 +18,11 @@ use maskctl::ops::straighten::{StraightenMode, StraightenParams, straighten_sdf}
 use maskctl::store::{RoiVolume, Workspace};
 
 #[test]
-fn destep_reduces_ct_terraces_and_preserves_volume() {
+fn destep_reduces_slice_terraces_and_preserves_volume() {
     let dims = [48, 48, 48];
     let sp = [0.4f32, 0.4, 0.4];
     let mut fg = vec![false; 48 * 48 * 48];
-    // Build a sphere quantized to 4-slice Z terraces (classic CT stair-stepping)!
+    // Build a sphere quantized to 4-slice Z terraces (classic slice stair-stepping)!
     for z in 0..48 {
         let zq = ((z / 4) * 4 + 2) as f32;
         for y in 0..48 {
@@ -120,11 +120,11 @@ fn dejump_fixes_multi_voxel_jumps_without_dome_false_positives() {
 }
 
 #[test]
-fn sharpen_and_chisel_protect_adjacent_bone() {
+fn sharpen_and_chisel_protect_adjacent_label() {
     let dims = [36, 36, 36];
     let sp = [0.4f32, 0.4, 0.4];
     let mut roi = RoiVolume::empty(VoxelBox::new([0, 0, 0], [35, 35, 35]).unwrap());
-    // Label 3 = bone base (z=4..12); label 7 = two fused blunted teeth crowns (z=13..26).
+    // Label 3 = base block (z=4..12); label 7 = two fused blunted ridges (z=13..26).
     for z in 4..13 {
         for y in 8..28 {
             for x in 6..30 {
@@ -149,15 +149,15 @@ fn sharpen_and_chisel_protect_adjacent_bone() {
             }
         }
     }
-    let bone_before: Vec<bool> = roi.data.iter().map(|&v| v == 3).collect();
-    let teeth_before: Vec<bool> = roi.data.iter().map(|&v| v == 7).collect();
+    let base_before: Vec<bool> = roi.data.iter().map(|&v| v == 3).collect();
+    let ridges_before: Vec<bool> = roi.data.iter().map(|&v| v == 7).collect();
     let active = vec![true; roi.data.len()];
 
-    // Sharpen teeth (label 7)
-    let phi = sdf_3d(&teeth_before, dims, sp);
+    // Sharpen ridges (label 7)
+    let phi = sdf_3d(&ridges_before, dims, sp);
     let sharp = sharpen_sdf(
         &phi,
-        &teeth_before,
+        &ridges_before,
         &active,
         dims,
         sp,
@@ -172,13 +172,13 @@ fn sharpen_and_chisel_protect_adjacent_bone() {
             feather_vox: 0.0,
         },
     );
-    let teeth_after: Vec<bool> = sharp.iter().map(|&v| v <= 0.0).collect();
+    let ridges_after: Vec<bool> = sharp.iter().map(|&v| v <= 0.0).collect();
     assert_ne!(
-        teeth_before, teeth_after,
-        "sharpen should refine tooth contour"
+        ridges_before, ridges_after,
+        "sharpen should refine ridge contour"
     );
 
-    // V-groove chisel along the interdental midline (x=18, y=12..24, z=25 cutting downward -z)
+    // V-groove chisel along the valley midline (x=18, y=12..24, z=25 cutting downward -z)
     let chisel = SculptPrim::Chisel {
         action: SculptAction::Erase,
         points: vec![[18.0, 12.0, 25.0], [18.0, 24.0, 25.0]],
@@ -188,23 +188,23 @@ fn sharpen_and_chisel_protect_adjacent_bone() {
         label: Some(7),
     };
     apply_sculpt_batch(&mut roi, None, 7, &WritePolicy::TargetOnly, &[chisel]).unwrap();
-    // Bone label 3 must be 100% untouched!
-    let bone_after: Vec<bool> = roi.data.iter().map(|&v| v == 3).collect();
+    // Label 3 must be 100% untouched!
+    let base_after: Vec<bool> = roi.data.iter().map(|&v| v == 3).collect();
     assert_eq!(
-        bone_before, bone_after,
-        "adjacent bone label 3 must be protected"
+        base_before, base_after,
+        "adjacent label 3 must be protected"
     );
-    // Interdental voxel at (18, 18, 22) should now be carved out!
+    // Valley voxel at (18, 18, 22) should now be carved out!
     assert_eq!(roi.get_local(18, 18, 22), 0);
 }
 
 #[test]
-fn straighten_nasal_septum_preserves_thickness_and_attachments() {
+fn straighten_thin_wall_preserves_thickness_and_attachments() {
     let dims = [40, 40, 40];
     let sp = [0.4f32, 0.4, 0.4];
     let mut fg = vec![false; 40 * 40 * 40];
-    // Palate floor (z=4..7), ethmoid roof (z=33..36), and a 2-voxel-thick sinusoidally deviated
-    // vertical septum wall between them (deviating up to +/- 4 voxels in X)!
+    // Floor plate (z=4..7), roof plate (z=33..36), and a 2-voxel-thick sinusoidally bowed
+    // vertical plate between them (deviating up to +/- 4 voxels in X)!
     for z in 4..=36 {
         for y in 8..32 {
             for x in 6..34 {
@@ -221,7 +221,7 @@ fn straighten_nasal_septum_preserves_thickness_and_attachments() {
             }
         }
     }
-    // Active region covers the septum between floor & roof (z=8..32).
+    // Active region covers the plate between floor & roof (z=8..32).
     let mut active = vec![false; fg.len()];
     for z in 8..=32 {
         for y in 8..32 {
@@ -254,7 +254,7 @@ fn straighten_nasal_septum_preserves_thickness_and_attachments() {
     // Must dramatically reduce centerline deviation!
     assert!(
         metrics.mean_deviation_after_mm < metrics.mean_deviation_before_mm * 0.25,
-        "septum deviation should drop >75%: before={:.3}, after={:.3}",
+        "plate deviation should drop >75%: before={:.3}, after={:.3}",
         metrics.mean_deviation_before_mm,
         metrics.mean_deviation_after_mm
     );
@@ -263,7 +263,7 @@ fn straighten_nasal_septum_preserves_thickness_and_attachments() {
     assert_eq!(
         cc_sizes.len(),
         1,
-        "straightened septum must remain connected to roof & floor"
+        "straightened plate must remain connected to roof & floor"
     );
 }
 
@@ -316,7 +316,7 @@ fn clean_morph_pipeline_resample_and_exec_python() {
 
     // Workspace tests for continuous SDF pipeline, resample, and sandboxed `exec`!
     let mut names = BTreeMap::new();
-    names.insert(3, "skull".to_string());
+    names.insert(3, "shell".to_string());
     let decoded = DecodedVolume {
         format: VolumeFormat::NiftiGz,
         geometry: geom,
@@ -395,7 +395,7 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     let dims = [48u32, 48, 48];
     let geom = VolumeGeometry::from_origin_spacing(dims, [0.0, 0.0, 0.0], [0.4, 0.4, 0.4]).unwrap();
 
-    // 1. Terraced skull dome (label 3) + teeth crown (label 7) + deviated septum wall (label 5).
+    // 1. Terraced dome (label 3) + ridges (label 7) + bowed plate wall (label 5).
     let mut data = vec![0u8; 48 * 48 * 48];
     // Terraced dome at z=16..42 (4-slice Z terraces)
     for z in 16..42usize {
@@ -411,7 +411,7 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
             }
         }
     }
-    // Two fused rounded tooth crowns (label 7) at z=4..15 with a genuine concave interdental valley
+    // Two fused rounded ridges (label 7) at z=4..15 with a genuine concave valley
     for z in 4..16usize {
         for y in 16..32usize {
             for x in 10..38usize {
@@ -431,8 +431,8 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     }
 
     let mut names = BTreeMap::new();
-    names.insert(3, "skull".to_string());
-    names.insert(7, "teeth_upper".to_string());
+    names.insert(3, "shell".to_string());
+    names.insert(7, "core".to_string());
     let decoded = DecodedVolume {
         format: VolumeFormat::NiftiGz,
         geometry: geom.clone(),
@@ -449,11 +449,11 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     )
     .unwrap();
 
-    // Foreground-only box+label selection on the terraced dome (mimics `select vault --box ... --label skull`)
+    // Foreground-only box+label selection on the terraced dome (mimics `select cap --box ... --label shell`)
     api::select(
         &ws,
         "main",
-        "vault",
+        "cap",
         SelectStep {
             mode: SelectMode::Replace,
             op: SelectOp::Box {
@@ -475,9 +475,9 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     let destep_res = api::destep(
         &ws,
         "main",
-        Some("vault"),
+        Some("cap"),
         None,
-        Some("skull"),
+        Some("shell"),
         "z",
         DestepParams {
             axis: 2,
@@ -506,11 +506,11 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
         "destep must reduce stair-stepping on label-filtered selection"
     );
 
-    // Foreground-only label selection on teeth_upper (mimics `select t_up --label teeth_upper`)
+    // Foreground-only label selection on core (mimics `select core --label core`)
     api::select(
         &ws,
         "main",
-        "t_up",
+        "core",
         SelectStep {
             mode: SelectMode::Replace,
             op: SelectOp::Labels { labels: vec![7] },
@@ -528,9 +528,9 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     let sharp_res = api::sharpen(
         &ws,
         "main",
-        Some("t_up"),
+        Some("core"),
         None,
-        Some("teeth_upper"),
+        Some("core"),
         SharpenParams {
             mode: SharpenMode::Unsharp,
             radius_mm: 1.4,
@@ -549,27 +549,27 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     let s_removed = sharp_res["removed"].as_u64().unwrap();
     assert!(
         s_added > 0 && s_removed > 0,
-        "sharpen on label-filtered selection must BOTH sharpen cusps outward (+{s_added}) and deepen grooves (-{s_removed})"
+        "sharpen on label-filtered selection must BOTH sharpen ridges outward (+{s_added}) and deepen grooves (-{s_removed})"
     );
-    // Label 3 (skull) must NOT be touched by teeth sharpening!
+    // Label 3 (shell) must NOT be touched by ridge sharpening!
     assert!(sharp_res["label_deltas"].get("3").is_none());
 
-    // 2. Separate workspace for foreground-only thin-wall septum selection with lateral turbinates!
+    // 2. Separate workspace for foreground-only thin-plate selection with side plates!
     let mut sep_data = vec![0u8; 48 * 48 * 48];
     for z in 4..=42usize {
         for y in 8..40usize {
             for x in 6..42usize {
                 if z <= 8 || z >= 38 {
-                    // Thick palate floor & ethmoid roof (> 4 mm -> excluded by --thin!)
+                    // Thick floor & roof plates (> 4 mm -> excluded by --thin!)
                     sep_data[x + 48 * (y + 48 * z)] = 3;
                 } else {
-                    // Deviated 2-voxel septum wall curving from x=24 to x=19
+                    // Deviated 2-voxel plate curving from x=24 to x=19
                     let t = (z - 8) as f32 / 30.0;
                     let cx = 24.0 - 5.0 * (std::f32::consts::PI * t).sin();
                     if (x as f32 - cx).abs() <= 0.9 {
                         sep_data[x + 48 * (y + 48 * z)] = 3;
                     }
-                    // Lateral thin turbinate at x=10..11 (must NOT be erased or ghost-copied!)
+                    // Thin side plate at x=10..11 (must NOT be erased or ghost-copied!)
                     if (10..=11).contains(&x) && (14..34).contains(&z) {
                         sep_data[x + 48 * (y + 48 * z)] = 3;
                     }
@@ -581,7 +581,7 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
         format: VolumeFormat::NiftiGz,
         geometry: geom,
         voxels: VoxelBuffer::U8(sep_data),
-        label_names: BTreeMap::from([(3, "skull".to_string())]),
+        label_names: BTreeMap::from([(3, "shell".to_string())]),
         source_dtype: StorageDtype::U8,
     };
     let (ws2, _, _) = Workspace::create(
@@ -620,7 +620,7 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
         "main",
         Some("sep"),
         None,
-        Some("skull"),
+        Some("shell"),
         Some(("x", 24.0)),
         None,
         None,
@@ -652,9 +652,9 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
         .unwrap();
     assert!(
         dev_after < dev_before * 0.25,
-        "septum deviation must drop >75%: before={dev_before:.3}, after={dev_after:.3}"
+        "plate deviation must drop >75%: before={dev_before:.3}, after={dev_after:.3}"
     );
-    // Lateral turbinate at (10, 24, 24) must still be intact (skull=3), and septum at (24, 24, 24) must now be skull=3!
+    // side plate at (10, 24, 24) must still be intact (shell=3), and plate at (24, 24, 24) must now be shell=3!
     let man_after = ws2.manifest(1).unwrap();
     let roi_check = man_after
         .load_roi(
@@ -665,17 +665,17 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
     assert_eq!(
         roi_check.get_local(10, 24, 24),
         3,
-        "lateral turbinate must remain intact"
+        "side plate must remain intact"
     );
     assert_eq!(
         roi_check.get_local(24, 24, 24),
         3,
-        "straightened septum must be painted at x=24"
+        "straightened plate must be painted at x=24"
     );
     assert_eq!(
         roi_check.get_local(19, 24, 24),
         0,
-        "old deviated septum at x=19 must be cleared"
+        "old bowed plate at x=19 must be cleared"
     );
 }
 
@@ -683,8 +683,8 @@ fn label_filtered_selections_allow_outward_expansion_and_attachment_feathering()
 fn blend_seam_and_heal_thin_holes_preserve_adjacent_walls() {
     use maskctl::ops::seam::{BlendSeamParams, SeamPlane, blend_seam_sdf};
 
-    // 1. Heal a 5-voxel through-hole in a 2-voxel sagittal septum without bridging to a
-    //    parallel turbinate only 4 voxels away!
+    // 1. Heal a 5-voxel through-hole in a 2-voxel x-normal plate without bridging to a
+    //    parallel side plate only 4 voxels away!
     let dims = [32, 32, 32];
     let sp = [0.4f32, 0.4, 0.4];
     let mut fg = vec![false; 32 * 32 * 32];
@@ -695,7 +695,7 @@ fn blend_seam_and_heal_thin_holes_preserve_adjacent_walls() {
                 fg[16 + 32 * (y + 32 * z)] = true;
                 fg[17 + 32 * (y + 32 * z)] = true;
             }
-            // Parallel turbinate at x=11..12 (4 voxels = 1.6 mm across open air)
+            // Parallel side plate at x=11..12 (4 voxels = 1.6 mm across open air)
             fg[11 + 32 * (y + 32 * z)] = true;
             fg[12 + 32 * (y + 32 * z)] = true;
         }
@@ -720,11 +720,11 @@ fn blend_seam_and_heal_thin_holes_preserve_adjacent_walls() {
     );
     assert!(
         healed[16 + 32 * (15 + 32 * 15)],
-        "center of septum perforation must be healed"
+        "center of plate perforation must be healed"
     );
     assert!(
         !healed[14 + 32 * (15 + 32 * 15)],
-        "airway between septum and turbinate must stay open"
+        "gap between plate and side plate must stay open"
     );
 
     // 2. Blend a 2-voxel scan-fusion step across z=16 without disturbing z=4 or z=28!

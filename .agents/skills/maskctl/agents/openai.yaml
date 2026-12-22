@@ -1,6 +1,6 @@
 interface:
   display_name: "maskctl"
-  short_description: "Inspect, diagnose, and edit 3D medical labelmaps headlessly"
+  short_description: "Inspect, diagnose, and edit 3D labelmaps headlessly"
   default_prompt: "Use $maskctl to initialize a workspace, visually inspect this 3D labelmap, and perform the requested volumetric edits."
 
 policy:

@@ -1,4 +1,4 @@
-//! Nasal septum / thin-plate straightening (`straighten`) & Wendland RBF / mirror deformation (`warp`).
+//! Thin-wall straightening (`straighten`) & Wendland RBF / mirror deformation (`warp`).
 
 use glam::DVec3;
 use rayon::prelude::*;
@@ -28,7 +28,7 @@ pub struct StraightenParams {
     pub feather_mm: f32,
     /// Wall thickness in mm (used by `Rebuild` mode).
     pub thickness_mm: f32,
-    /// Maximum lateral distance from target plane (mm) searched for the wall centerline (avoids turbinates).
+    /// Maximum lateral distance from target plane (mm) searched for the wall centerline (avoids neighboring walls).
     pub search_band_mm: f32,
 }
 
@@ -116,7 +116,7 @@ fn plane_basis(normal: DVec3) -> (DVec3, DVec3, DVec3) {
     (u, v, w)
 }
 
-/// Straighten a thin curved wall (e.g., nasal septum) onto a target plane inside the ROI SDF!
+/// Straighten a thin curved wall onto a target plane inside the ROI SDF!
 pub fn straighten_sdf(
     phi_orig: &[f32],
     fg_orig: &[bool],
@@ -180,7 +180,7 @@ pub fn straighten_sdf(
     let v0 = v_min - 1.0;
 
     // 2. For every (iu, iv) column, collect foreground `(w, voxel_idx)` inside `search_band_vox`
-    //    and isolate the contiguous run closest to `w = 0` (rejecting lateral walls/turbinates!).
+    //    and isolate the contiguous run closest to `w = 0` (rejecting neighboring walls!).
     let mut col_ws: Vec<Vec<(f64, usize)>> = vec![Vec::new(); gu * gv];
     for z in 0..nz {
         for y in 0..ny {
@@ -238,8 +238,8 @@ pub fn straighten_sdf(
     }
 
     // 2b. Spatial continuity pass: compute a 7x7 median reference `ref_w` across neighboring
-    //     columns and re-pick the cluster closest to `ref_w` so a severely deviated septum never
-    //     jumps onto a nearby lateral turbinate tip!
+    //     columns and re-pick the cluster closest to `ref_w` so a strongly bowed wall never
+    //     jumps onto a nearby neighboring wall tip!
     let mut ref_w = center_w.clone();
     for iv in 0..gv {
         for iu in 0..gu {
@@ -271,7 +271,7 @@ pub fn straighten_sdf(
         }
     }
 
-    let mut in_septum_wall = vec![false; fg_orig.len()];
+    let mut in_target_wall = vec![false; fg_orig.len()];
     let mut dev_before_sum = 0.0f64;
     let mut dev_before_max = 0.0f64;
     let mut cols_found = 0usize;
@@ -286,7 +286,7 @@ pub fn straighten_sdf(
             .min_by(|a, b| (a.0 - target_w).abs().total_cmp(&(b.0 - target_w).abs()))
             .unwrap();
         for &(_, vi) in &col_ws[idx][s..=e] {
-            in_septum_wall[vi] = true;
+            in_target_wall[vi] = true;
         }
         center_w[idx] = best_mid;
         cols_found += 1;
@@ -329,26 +329,26 @@ pub fn straighten_sdf(
         }
     }
 
-    // 4. Identify ACTUAL roof/floor/posterior bone attachments directly touching `in_septum_wall`
-    //    (ignoring disconnected lateral turbinates!) and build an isolated septum SDF (`phi_septum`)
+    // 4. Identify ACTUAL attachments directly touching `in_target_wall`
+    //    (ignoring disconnected neighboring walls!) and build an isolated wall SDF (`phi_wall`)
     //    with a 2-voxel collar into those attachments.
-    let external_bone: Vec<bool> = fg_orig
+    let external_fg: Vec<bool> = fg_orig
         .par_iter()
         .enumerate()
         .map(|(i, &f)| f && !active[i])
         .collect();
-    let has_septum = in_septum_wall.iter().any(|&b| b);
-    let (phi_septum, attach_dist_sq) = if has_septum {
-        let d_sep_sq = edt_3d_sq(&in_septum_wall, dims, [1.0, 1.0, 1.0]);
+    let has_wall = in_target_wall.iter().any(|&b| b);
+    let (phi_wall, attach_dist_sq) = if has_wall {
+        let d_wall_sq = edt_3d_sq(&in_target_wall, dims, [1.0, 1.0, 1.0]);
         let attachment_seed: Vec<bool> = (0..fg_orig.len())
             .into_par_iter()
-            .map(|i| external_bone[i] && d_sep_sq[i] <= 4.5)
+            .map(|i| external_fg[i] && d_wall_sq[i] <= 4.5)
             .collect();
-        let septum_with_roots: Vec<bool> = (0..fg_orig.len())
+        let wall_with_roots: Vec<bool> = (0..fg_orig.len())
             .into_par_iter()
-            .map(|i| in_septum_wall[i] || attachment_seed[i])
+            .map(|i| in_target_wall[i] || attachment_seed[i])
             .collect();
-        let phi_s = sdf_3d(&septum_with_roots, dims, spacing);
+        let phi_s = sdf_3d(&wall_with_roots, dims, spacing);
         let ad2 = if params.feather_mm > 0.0 && attachment_seed.iter().any(|&b| b) {
             Some(edt_3d_sq(&attachment_seed, dims, spacing))
         } else {
@@ -359,7 +359,7 @@ pub fn straighten_sdf(
         (phi_orig.to_vec(), None)
     };
 
-    // 4b. Evaluate attachment taper strictly as a 2D function of `(u, v)` at each column's septum
+    // 4b. Evaluate attachment taper strictly as a 2D function of `(u, v)` at each column's wall
     //     centerline `(u, v, smooth_c)`! Making `shift_w(u, v)` independent of `w` guarantees
     //     unit Jacobian (`d(src_w)/dw == 1.0`) along the shift axis — mathematically preventing
     //     any wall thickening, stretching, or doubling!
@@ -425,7 +425,7 @@ pub fn straighten_sdf(
         }
     }
 
-    // 5. Resample local isolated septum SDF (Shift mode) or blend clean slab (Rebuild mode) in parallel!
+    // 5. Resample local isolated wall SDF (Shift mode) or blend clean slab (Rebuild mode) in parallel!
     let plane_sz = nx * ny;
     let mut out = phi_orig.to_vec();
     let strength = f64::from(params.strength.clamp(0.0, 1.0));
@@ -437,9 +437,9 @@ pub fn straighten_sdf(
             for y in 0..ny {
                 for x in 0..nx {
                     let i = x + nx * (y + ny * z);
-                    // Only edit active voxels that are either part of the septum wall or empty air;
-                    // leave lateral walls / turbinates (`fg_orig && !in_septum_wall`) untouched!
-                    if !active[i] || (fg_orig[i] && !in_septum_wall[i]) {
+                    // Only edit active voxels that are either part of the wall or empty air;
+                    // leave neighboring walls (`fg_orig && !in_target_wall`) untouched!
+                    if !active[i] || (fg_orig[i] && !in_target_wall[i]) {
                         continue;
                     }
                     let p_rel = DVec3::new(
@@ -470,7 +470,7 @@ pub fn straighten_sdf(
                             let src_y = y as f64 + shift_w * w_hat.y;
                             let src_z = z as f64 + shift_w * w_hat.z;
                             slice_out[x + nx * y] = sample_trilinear(
-                                &phi_septum,
+                                &phi_wall,
                                 dims,
                                 src_x as f32,
                                 src_y as f32,
@@ -480,20 +480,20 @@ pub fn straighten_sdf(
                         StraightenMode::Rebuild => {
                             let slab_phi = (w.abs() * w_spacing) as f32 - half_thick;
                             let w_f = (taper * strength) as f32;
-                            slice_out[x + nx * y] = phi_septum[i] * (1.0 - w_f) + slab_phi * w_f;
+                            slice_out[x + nx * y] = phi_wall[i] * (1.0 - w_f) + slab_phi * w_f;
                         }
                     }
                 }
             }
         });
 
-    // 6. Measure post-straighten centerline deviation of the septum wall itself.
+    // 6. Measure post-straighten centerline deviation of the wall itself.
     let mut after_cols: Vec<Vec<f64>> = vec![Vec::new(); gu * gv];
     for z in 0..nz {
         for y in 0..ny {
             for x in 0..nx {
                 let i = x + nx * (y + ny * z);
-                if !active[i] || out[i] > 0.0 || (fg_orig[i] && !in_septum_wall[i]) {
+                if !active[i] || out[i] > 0.0 || (fg_orig[i] && !in_target_wall[i]) {
                     continue;
                 }
                 let p = DVec3::new(

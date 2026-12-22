@@ -27,8 +27,8 @@ fn raycast_and_slice_pick_roundtrip() {
         }
     }
     let mut names = BTreeMap::new();
-    names.insert(1, "bone".to_string());
-    names.insert(7, "teeth".to_string());
+    names.insert(1, "base".to_string());
+    names.insert(7, "core".to_string());
     let decoded = DecodedVolume {
         format: VolumeFormat::NiftiGz,
         geometry: geom,

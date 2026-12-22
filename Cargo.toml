@@ -3,7 +3,7 @@ name = "maskctl"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of medical labelmaps"
+description = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of 3D labelmaps"
 authors = ["David Kaufmann <david@kaufmann.dev>"]
 
 [dependencies]

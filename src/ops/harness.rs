@@ -1,4 +1,4 @@
-//! Shared transactional ROI harness: label protection, claims, anatomy lock, `--preview`,
+//! Shared transactional ROI harness: label protection, claims, edit lock, `--preview`,
 //! parallel `--sweep`, inline `--verify`, and instant `commit-preview`.
 
 use std::collections::BTreeMap;
@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::analyze::diff::surface_shift_stats;
-use crate::anatomy::verify_lock;
 use crate::error::{MaskctlError, Result};
 use crate::geometry::{VolumeGeometry, VoxelBox, now_iso};
+use crate::lock::verify_lock;
 use crate::math::edt::{edt_3d_sq, sdf_3d};
 use crate::math::sdf::estimate_thickness_3d;
 use crate::math::topology::connected_components_3d;
@@ -45,9 +45,9 @@ pub struct EditOptions {
     pub preserve_connectivity: bool,
     pub min_thickness_guard_mm: Option<f64>,
     pub verify_mode: RenderMode,
-    /// Optional slice axis (`0=x, 1=y, 2=z`) for 2D preview/sweep renders (e.g., nasal septum).
+    /// Optional slice axis (`0=x, 1=y, 2=z`) for 2D preview/sweep renders.
     pub preview_slice_axis: Option<usize>,
-    /// Optional label isolation for 3D preview/sweep/verify renders (keeps teeth clean of palate!).
+    /// Optional label isolation for 3D preview/sweep/verify renders.
     pub render_only_labels: Option<Vec<u16>>,
     pub allow_no_change: bool,
 }

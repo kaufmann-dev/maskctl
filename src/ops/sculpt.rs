@@ -53,7 +53,7 @@ pub enum SculptPrim {
         #[serde(default)]
         label: Option<u16>,
     },
-    /// V-shaped wedge chisel swept along a 3D polyline: carves crisp interdental grooves & cusps!
+    /// V-shaped wedge chisel swept along a 3D polyline: carves crisp grooves & ridges!
     Chisel {
         #[serde(default = "default_erase")]
         action: SculptAction,
@@ -68,7 +68,7 @@ pub enum SculptPrim {
         #[serde(default)]
         label: Option<u16>,
     },
-    /// Thin planar slot/kerf cut (great for separating fused teeth or opposing jaws).
+    /// Thin planar slot/kerf cut (great for separating two fused parts).
     PlaneCut {
         #[serde(default = "default_erase")]
         action: SculptAction,
@@ -80,7 +80,7 @@ pub enum SculptPrim {
         #[serde(default)]
         label: Option<u16>,
     },
-    /// Finite-thickness planar wall/slab (e.g. rebuilding a septum wall).
+    /// Finite-thickness planar wall/slab (e.g. rebuilding a missing wall).
     Slab {
         #[serde(default = "default_paint")]
         action: SculptAction,

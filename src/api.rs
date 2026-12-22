@@ -13,13 +13,13 @@ use crate::analyze::jumps::{JumpAxis, compute_stairstep_map, scan_jumps, scan_st
 use crate::analyze::report::build_qa_report;
 use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
 use crate::analyze::{scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin};
-use crate::anatomy::{
-    STANDARD_LANDMARKS, clear_lock, export_slicer_mrk, load_landmarks, measure_landmarks,
-    remove_landmark, set_landmark, set_lock,
-};
 use crate::codecs::{ExportDtype, load_label_names_json, load_volume, save_volume};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
+use crate::landmarks::{
+    export_slicer_mrk, load_landmarks, measure_landmarks, remove_landmark, set_landmark,
+};
+use crate::lock::{clear_lock, set_lock};
 use crate::math::edt::sdf_3d;
 use crate::ops::cleanup::{CleanParams, MorphOp, clean_mask, morph_mask};
 use crate::ops::dejump::{DejumpParams, dejump_mask};
@@ -1486,7 +1486,7 @@ pub fn scan(
     }
 }
 
-// --------------------------------------------------------------------------- Anatomy lock & landmarks
+// --------------------------------------------------------------------------- Edit lock & landmarks
 
 pub fn lock_cmd(
     ws: &Workspace,
@@ -1534,13 +1534,7 @@ pub fn landmark_set(
 }
 
 pub fn landmark_list(ws: &Workspace) -> Result<Value> {
-    let all = load_landmarks(ws)?;
-    let missing: Vec<&str> = STANDARD_LANDMARKS
-        .iter()
-        .copied()
-        .filter(|&s| !all.contains_key(s))
-        .collect();
-    Ok(json!({ "landmarks": all, "missing_standard": missing }))
+    Ok(json!({ "landmarks": load_landmarks(ws)? }))
 }
 
 pub fn landmark_rm(ws: &Workspace, name: &str) -> Result<Value> {
@@ -2204,7 +2198,7 @@ pub fn straighten(
     };
     params.origin_voxel = orig;
     params.normal_voxel = nrm;
-    // Coronal slice preview makes septum straightening immediately obvious!
+    // A coronal slice preview shows wall straightening most clearly.
     if opts.preview_slice_axis.is_none() {
         opts.preview_slice_axis = Some(man.geometry.voxel_axis_for_world(1).0);
     }

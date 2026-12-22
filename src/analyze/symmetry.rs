@@ -15,7 +15,7 @@ use crate::store::workspace::Workspace;
 pub struct SymmetryPlane {
     /// Plane origin in continuous voxel coordinates.
     pub origin_voxel: [f64; 3],
-    /// Unit plane normal in voxel space (points along anatomical LR axis).
+    /// Unit plane normal in voxel space (points along the left-right axis).
     pub normal_voxel: [f64; 3],
     /// Plane origin in physical RAS+ world coordinates (mm).
     pub origin_world: [f64; 3],

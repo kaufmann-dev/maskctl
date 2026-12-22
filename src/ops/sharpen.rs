@@ -1,4 +1,4 @@
-//! SDF unsharp sharpening + asymmetric cusp/crevice enhancement + morphological crevice deepening.
+//! SDF unsharp sharpening + asymmetric ridge/crevice enhancement + morphological crevice deepening.
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -16,13 +16,13 @@ pub enum SharpenMode {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SharpenParams {
     pub mode: SharpenMode,
-    /// Scale of features to sharpen (mm), e.g. `1.2` for tooth cusps & interdental grooves.
+    /// Scale of features to sharpen (mm), e.g. `1.2` for fine tips & grooves.
     pub radius_mm: f32,
     /// Overall sharpening strength (e.g. `0.8 .. 2.5`).
     pub strength: f32,
-    /// Extra inward carving multiplier for concave grooves/interdental valleys (`d > 0`).
+    /// Extra inward carving multiplier for concave grooves/valleys (`d > 0`).
     pub crevice_boost: f32,
-    /// Extra outward crispening multiplier for convex cusps/incisal edges (`d < 0`).
+    /// Extra outward crispening multiplier for convex tips/edges (`d < 0`).
     pub ridge_boost: f32,
     /// Hard displacement cap in mm.
     pub max_shift_mm: f32,
@@ -71,13 +71,13 @@ pub fn sharpen_sdf(
     match params.mode {
         SharpenMode::Unsharp => {
             // Band-pass Difference-of-Gaussians (DoG) SDF sharpening with a flat-face dead-zone:
-            //   1. `phi_clamped` limits far-field air from overwhelming concave interdental valleys.
+            //   1. `phi_clamped` limits far-field air from overwhelming concave valleys.
             //   2. `phi_fine` (sigma = 0.6 vox) suppresses 1-voxel quantization noise so flat
-            //      tooth faces stay silky-smooth (zero salt-and-pepper roughness).
+            //      flat faces stay silky-smooth (zero salt-and-pepper roughness).
             //   3. `sigma_coarse = 0.5 * radius_mm / spacing` matches the physical feature diameter.
             //   4. `d_raw = phi_fine - phi_coarse`:
-            //        - `d_raw > 0`: true concave interdental groove / fissure -> carve deeper!
-            //        - `d_raw < d_mean` (< 0): excess convexity (true cusp tip / incisal ridge) -> sharpen outward!
+            //        - `d_raw > 0`: true concave groove / fissure -> carve deeper!
+            //        - `d_raw < d_mean` (< 0): excess convexity (true tip / ridge) -> sharpen outward!
             //        - `d_mean <= d_raw <= 0`: flat or gently curved enamel face -> zero cratering, zero inflation!
             let clamp_band = (2.0 * params.radius_mm).max(spacing[0] * 3.0);
             let phi_clamped: Vec<f32> = phi_orig

@@ -1,4 +1,4 @@
-//! Volume coordinate geometry, RAS+ affine transforms, anatomical axes, and voxel boxes.
+//! Volume coordinate geometry, RAS+ affine transforms, oriented axes, and voxel boxes.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -542,7 +542,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn infer_lps_from_cranio_affine() {
+    fn infer_lps_from_negative_xy_affine() {
         let m = [
             [-0.4, 0.0, 0.0, 134.0],
             [0.0, -0.4, 0.0, 294.4],

@@ -12,7 +12,7 @@ use crate::math::sdf::{
 pub struct DestepParams {
     /// Stepping axis (`0=x, 1=y, 2=z`; default `2`).
     pub axis: usize,
-    /// Optional arbitrary tilted CT slice normal in voxel space (overrides `axis`).
+    /// Optional arbitrary tilted slice normal in voxel space (overrides `axis`).
     #[serde(default)]
     pub normal: Option<[f32; 3]>,
     /// Multi-axis isotropic/balanced stair-step fairing (`--axis auto`, for fused/tilted scans).
@@ -26,7 +26,7 @@ pub struct DestepParams {
     pub iterations: usize,
     /// Maximum allowed surface shift in mm.
     pub max_shift_mm: f32,
-    /// Freeze sharp curved features (teeth, rims, sutures, foramina).
+    /// Freeze sharp curved features (tips, rims, seams, small openings).
     pub protect_features: bool,
     /// Curvature threshold (`1/mm`) above which features are attenuated.
     pub curvature_limit: f32,
@@ -115,8 +115,8 @@ pub fn destep_sdf(
     }
 
     // 2. Optional macro curvature-based feature protection weight in [0, 1].
-    //    Evaluate curvature on `faired` (not raw stair-stepped `phi_orig`) so CT terraces do not
-    //    masquerade as sharp anatomical features while true orbital rims, cusps, and sutures stay frozen!
+    //    Evaluate curvature on `faired` (not raw stair-stepped `phi_orig`) so slice terraces do not
+    //    masquerade as sharp features while true rims, tips, and seams stay frozen!
     let feat_w = if params.protect_features {
         let h = mean_curvature_3d(
             &faired,

@@ -27,8 +27,8 @@ fn roundtrip_nifti_nrrd_mha_and_labels() {
     }
     let buf = VoxelBuffer::U8(data.clone());
     let mut names = BTreeMap::new();
-    names.insert(1, "mandible".to_string());
-    names.insert(7, "teeth_upper".to_string());
+    names.insert(1, "base".to_string());
+    names.insert(7, "core".to_string());
 
     for ext in ["test.nii", "test.nii.gz", "test.nrrd", "test.mha"] {
         let p = dir.path().join(ext);

@@ -62,7 +62,7 @@ pub enum StorageDtype {
     U16,
 }
 
-/// Dense 3D label array in medical/Fortran index order: `idx(x, y, z) = x + nx * (y + ny * z)`.
+/// Dense 3D label array in Fortran index order: `idx(x, y, z) = x + nx * (y + ny * z)`.
 #[derive(Clone, Debug)]
 pub enum VoxelBuffer {
     U8(Vec<u8>),
@@ -231,7 +231,7 @@ pub fn save_volume(
     Ok((fmt, out_dtype, bytes))
 }
 
-/// Load a JSON label-names file (`{"1": "mandible", "2": "teeth_lower"}`).
+/// Load a JSON label-names file (`{"1": "shell", "2": "core"}`).
 pub fn load_label_names_json(path: &Path) -> Result<BTreeMap<u16, String>> {
     let text = std::fs::read_to_string(path)?;
     let raw: BTreeMap<String, String> = serde_json::from_str(&text)

@@ -30,7 +30,7 @@ use crate::swarm::MergeStrategy;
 #[command(
     name = "maskctl",
     version,
-    about = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of medical labelmaps"
+    about = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of 3D labelmaps"
 )]
 pub struct Cli {
     /// Workspace directory (default: .maskwork)
@@ -308,7 +308,7 @@ pub enum Commands {
     Render {
         #[arg(long, value_enum, default_value_t = RenderModeArg::Smooth)]
         mode: RenderModeArg,
-        /// overview (6 anatomical views) | orbit (3x3) | view (single)
+        /// overview (6 axis views) | orbit (3x3) | view (single)
         #[arg(long, default_value = "overview")]
         view: String,
         #[arg(short = 's', long)]
@@ -494,7 +494,7 @@ pub enum Commands {
         /// Keep only surface voxels within DEPTH voxels of a label boundary
         #[arg(long)]
         surface: Option<u32>,
-        /// Keep only walls thinner than MAX_MM (e.g. `--thin 3.2` for the nasal septum)
+        /// Keep only walls thinner than MAX_MM (e.g. `--thin 3.2`)
         #[arg(long)]
         thin: Option<f64>,
         /// Keep only surface voxels whose outward normal is within DEG of NX NY NZ
@@ -545,7 +545,7 @@ pub enum Commands {
         rev: Option<u64>,
     },
 
-    /// Show, set, or clear the workspace anatomy lock (max surface deviation + protected labels/selections)
+    /// Show, set, or clear the workspace edit lock (max surface deviation + protected labels/selections)
     Lock {
         #[arg(long)]
         max_deviation_mm: Option<f64>,
@@ -559,20 +559,20 @@ pub enum Commands {
         off: bool,
     },
 
-    /// Craniometric landmarks (set, list, rm, measure, 3D Slicer .mrk.json export)
+    /// Named landmarks (set, list, rm, measure, 3D Slicer .mrk.json export)
     Landmark {
         #[command(subcommand)]
         action: LandmarkCmd,
     },
 
-    /// Remove CT stair-step terraces using feature-preserving, thickness-safe anisotropic SDF fairing
+    /// Remove slice stair-step terraces using feature-preserving, thickness-safe anisotropic SDF fairing
     Destep {
         #[command(flatten)]
         edit: CommonEditArgs,
         /// Stepping axis: z | y | x | auto (multi-axis balanced fairing for tilted/fused scans)
         #[arg(long, default_value = "z")]
         axis: String,
-        /// Arbitrary tilted CT slice normal in voxel space: NX NY NZ (overrides --axis)
+        /// Arbitrary tilted slice normal in voxel space: NX NY NZ (overrides --axis)
         #[arg(long, num_args = 3, allow_hyphen_values = true)]
         normal: Option<Vec<f32>>,
         #[arg(long, default_value_t = 2.0)]
@@ -609,7 +609,7 @@ pub enum Commands {
         /// Arbitrary seam plane: OX OY OZ NX NY NZ (repeatable)
         #[arg(long = "plane", num_args = 6, allow_hyphen_values = true, action = clap::ArgAction::Append)]
         planes: Vec<f64>,
-        /// Bounded inner-scan FOV box: X0 Y0 Z0 X1 Y1 Z1 (auto-derives finite interior seam faces, e.g. CBCT inside CT)
+        /// Bounded inner-scan FOV box: X0 Y0 Z0 X1 Y1 Z1 (auto-derives finite interior seam faces, e.g. a smaller scan inside a larger one)
         #[arg(long = "seam-box", num_args = 6)]
         seam_box: Option<Vec<f64>>,
         #[arg(long, default_value_t = 6.0)]
@@ -679,7 +679,7 @@ pub enum Commands {
         sweep: Option<String>,
     },
 
-    /// Sharpen cusps, ridges, and interdental grooves via SDF unsharp masking or crevice deepening
+    /// Sharpen ridges, tips, and grooves via SDF unsharp masking or crevice deepening
     Sharpen {
         #[command(flatten)]
         edit: CommonEditArgs,
@@ -704,7 +704,7 @@ pub enum Commands {
         sweep: Option<String>,
     },
 
-    /// Straighten thin curved walls (e.g. nasal septum) onto a target plane while preserving thickness & attachments
+    /// Straighten thin curved walls onto a target plane while preserving thickness & attachments
     Straighten {
         #[command(flatten)]
         edit: CommonEditArgs,

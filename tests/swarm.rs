@@ -25,8 +25,8 @@ fn make_workspace(dir: &std::path::Path) -> Workspace {
         }
     }
     let mut names = BTreeMap::new();
-    names.insert(2, "teeth".to_string());
-    names.insert(3, "skull".to_string());
+    names.insert(2, "core".to_string());
+    names.insert(3, "shell".to_string());
     let decoded = DecodedVolume {
         format: VolumeFormat::NiftiGz,
         geometry: geom,
@@ -50,11 +50,11 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Arc::new(make_workspace(dir.path()));
 
-    // Non-overlapping claims: vault (z=24..47, label 3) vs teeth (z=0..23, label 2)
+    // Non-overlapping claims: cap (z=24..47, label 3) vs core (z=0..23, label 2)
     set_claim(
         &ws,
-        "vault",
-        "worker-vault".into(),
+        "cap",
+        "worker-cap".into(),
         Some(VoxelBox::new([0, 0, 24], [47, 47, 47]).unwrap()),
         vec![3],
         false,
@@ -62,8 +62,8 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
     .unwrap();
     set_claim(
         &ws,
-        "teeth",
-        "worker-teeth".into(),
+        "core",
+        "worker-core".into(),
         Some(VoxelBox::new([0, 0, 0], [47, 47, 23]).unwrap()),
         vec![2],
         false,
@@ -84,18 +84,18 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
 
     create_branch(
         &ws,
-        "vault",
+        "cap",
         None,
-        Some("worker-vault".into()),
-        Some("vault".into()),
+        Some("worker-cap".into()),
+        Some("cap".into()),
     )
     .unwrap();
     create_branch(
         &ws,
-        "teeth",
+        "core",
         None,
-        Some("worker-teeth".into()),
-        Some("teeth".into()),
+        Some("worker-core".into()),
+        Some("core".into()),
     )
     .unwrap();
 
@@ -103,43 +103,43 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
     let ws1 = Arc::clone(&ws);
     let ws2 = Arc::clone(&ws);
     let t1 = thread::spawn(move || {
-        let head = ws1.resolve_rev("vault", None).unwrap();
+        let head = ws1.resolve_rev("cap", None).unwrap();
         let man = ws1.manifest(head).unwrap();
         let bb = VoxelBox::new([12, 12, 34], [18, 18, 36]).unwrap();
         let mut roi = man.load_roi(&ws1.objects_dir(), bb).unwrap();
         roi.data.fill(0);
         let (next, stats) = man.apply_roi(&ws1.objects_dir(), &roi).unwrap();
-        verify_claim(&ws1, "vault", &stats).unwrap();
+        verify_claim(&ws1, "cap", &stats).unwrap();
         ws1.commit_manifest(
-            "vault",
+            "cap",
             head,
             &[],
             &next,
             &stats,
             "test",
             json!({}),
-            "vault edit".into(),
+            "cap edit".into(),
             json!({}),
         )
         .unwrap();
     });
     let t2 = thread::spawn(move || {
-        let head = ws2.resolve_rev("teeth", None).unwrap();
+        let head = ws2.resolve_rev("core", None).unwrap();
         let man = ws2.manifest(head).unwrap();
         let bb = VoxelBox::new([12, 12, 12], [18, 18, 14]).unwrap();
         let mut roi = man.load_roi(&ws2.objects_dir(), bb).unwrap();
         roi.data.fill(0);
         let (next, stats) = man.apply_roi(&ws2.objects_dir(), &roi).unwrap();
-        verify_claim(&ws2, "teeth", &stats).unwrap();
+        verify_claim(&ws2, "core", &stats).unwrap();
         ws2.commit_manifest(
-            "teeth",
+            "core",
             head,
             &[],
             &next,
             &stats,
             "test",
             json!({}),
-            "teeth edit".into(),
+            "core edit".into(),
             json!({}),
         )
         .unwrap();
@@ -147,15 +147,15 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
     t1.join().unwrap();
     t2.join().unwrap();
 
-    // Claim violation check: vault worker editing z=12..14 must be rejected!
+    // Claim violation check: cap worker editing z=12..14 must be rejected!
     {
-        let head = ws.resolve_rev("vault", None).unwrap();
+        let head = ws.resolve_rev("cap", None).unwrap();
         let man = ws.manifest(head).unwrap();
         let bb = VoxelBox::new([12, 12, 12], [14, 14, 14]).unwrap();
         let mut roi = RoiVolume::empty(bb);
         roi.data.fill(3);
         let (_, stats) = man.apply_roi(&ws.objects_dir(), &roi).unwrap();
-        let err = verify_claim(&ws, "vault", &stats).unwrap_err();
+        let err = verify_claim(&ws, "cap", &stats).unwrap_err();
         assert_eq!(err.code(), "claim_violation");
     }
 
@@ -164,9 +164,9 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
     assert!(st.dirty_chunk_overlaps.is_empty());
 
     // Merge both branches cleanly into main!
-    let m1 = merge_branch(&ws, "vault", "main", MergeStrategy::Fail, false).unwrap();
+    let m1 = merge_branch(&ws, "cap", "main", MergeStrategy::Fail, false).unwrap();
     assert!(m1.merged && m1.conflict_voxels == 0 && m1.new_rev.is_some());
-    let m2 = merge_branch(&ws, "teeth", "main", MergeStrategy::Fail, false).unwrap();
+    let m2 = merge_branch(&ws, "core", "main", MergeStrategy::Fail, false).unwrap();
     assert!(m2.merged && m2.conflict_voxels == 0 && m2.new_rev.is_some());
 
     // Verify both edits exist on main head.

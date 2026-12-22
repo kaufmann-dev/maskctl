@@ -49,8 +49,8 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
         }
     }
     let mut names = BTreeMap::new();
-    names.insert(3, "skull".into());
-    names.insert(7, "teeth_upper".into());
+    names.insert(3, "shell".into());
+    names.insert(7, "core".into());
     save_volume(
         &input,
         &geom,
@@ -74,7 +74,7 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
     assert!(v["info"].get("labels").is_none());
 
     // 2. scan & profile & render & slice
-    let (code, v) = run_json(&ws, &["scan", "jumps", "--labels", "skull"]);
+    let (code, v) = run_json(&ws, &["scan", "jumps", "--labels", "shell"]);
     assert_eq!(code, 0, "{v}");
     assert!(v["summary"]["total_jump_voxels"].as_u64().unwrap() > 0);
 
@@ -82,7 +82,7 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
         &ws,
         &[
             "profile", "--axis", "x", "--along", "z", "--at", "18", "--range", "14", "22",
-            "--side", "max", "--label", "skull",
+            "--side", "max", "--label", "shell",
         ],
     );
     assert_eq!(code, 0, "{v}");
@@ -98,11 +98,11 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
     assert!(std::path::Path::new(v["image"].as_str().unwrap()).is_file());
 
     // 3. Parallel --sweep on sharpen + commit-preview!
-    let (code, v) = run_json(&ws, &["select", "teeth", "--label", "teeth_upper"]);
+    let (code, v) = run_json(&ws, &["select", "core", "--label", "core"]);
     assert_eq!(code, 0, "{v}");
     let (code, sw) = run_json(
         &ws,
-        &["sharpen", "-s", "teeth", "--sweep", "strength=0.8,1.6"],
+        &["sharpen", "-s", "core", "--sweep", "strength=0.8,1.6"],
     );
     assert_eq!(code, 0, "{sw}");
     assert_eq!(sw["sweep"], true);
@@ -126,15 +126,15 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
     let (code, _) = run_json(
         &ws,
         &[
-            "claim", "set", "vault", "--owner", "w1", "--box", "0", "0", "14", "35", "35", "35",
-            "--labels", "skull",
+            "claim", "set", "cap", "--owner", "w1", "--box", "0", "0", "14", "35", "35", "35",
+            "--labels", "shell",
         ],
     );
     assert_eq!(code, 0);
     let (code, _) = run_json(
         &ws,
         &[
-            "branch", "create", "w-vault", "--claim", "vault", "--owner", "w1",
+            "branch", "create", "w-cap", "--claim", "cap", "--owner", "w1",
         ],
     );
     assert_eq!(code, 0);
@@ -144,7 +144,7 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
         &ws,
         &[
             "-b",
-            "w-vault",
+            "w-cap",
             "dejump",
             "--box",
             "4",
@@ -154,7 +154,7 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
             "32",
             "30",
             "-l",
-            "skull",
+            "shell",
             "--axis",
             "auto",
             "--mode",
@@ -163,12 +163,12 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
     );
     assert_eq!(code, 0, "{dj}");
 
-    // Worker tries to edit teeth_upper outside claim -> exit 3 claim_violation!
+    // Worker tries to edit core outside claim -> exit 3 claim_violation!
     let (code, rej) = run_json(
         &ws,
         &[
             "-b",
-            "w-vault",
+            "w-cap",
             "sharpen",
             "--box",
             "4",
@@ -178,7 +178,7 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
             "32",
             "11",
             "-l",
-            "teeth_upper",
+            "core",
             "--strength",
             "2.0",
         ],
@@ -186,8 +186,8 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
     assert_eq!(code, 3, "{rej}");
     assert_eq!(rej["error"]["code"], "claim_violation");
 
-    // Merge w-vault into main cleanly!
-    let (code, m) = run_json(&ws, &["merge", "w-vault", "--into", "main"]);
+    // Merge w-cap into main cleanly!
+    let (code, m) = run_json(&ws, &["merge", "w-cap", "--into", "main"]);
     assert_eq!(code, 0, "{m}");
     assert_eq!(m["merged"], true);
 

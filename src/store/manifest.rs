@@ -232,7 +232,7 @@ impl RevisionManifest {
         }
     }
 
-    /// Reconstruct the complete dense volume in medical/Fortran order (`x + nx*(y + ny*z)`).
+    /// Reconstruct the complete dense volume in Fortran order (`x + nx*(y + ny*z)`).
     pub fn load_full_volume(&self, objects_dir: &Path) -> Result<VoxelBuffer> {
         let dims = self.geometry.dimensions;
         let nx = dims[0] as usize;
@@ -743,7 +743,7 @@ impl RevisionManifest {
     }
 }
 
-/// Dense contiguous `u16` ROI array in medical order: `idx(lx, ly, lz) = lx + sx * (ly + sy * lz)`.
+/// Dense contiguous `u16` ROI array in Fortran order: `idx(lx, ly, lz) = lx + sx * (ly + sy * lz)`.
 #[derive(Clone, Debug)]
 pub struct RoiVolume {
     pub bbox: VoxelBox,

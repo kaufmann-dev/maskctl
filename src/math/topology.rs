@@ -302,7 +302,7 @@ pub fn seeded_geodesic_separate(
                 return;
             }
             let r = d_in_sq[ni].sqrt().max(0.2);
-            // Weight prefers travelling through thick bone and resists crossing thin bridges.
+            // Weight prefers travelling through thick material and resists crossing thin bridges.
             let w = ((step_mm / (0.25 + r)) * 1000.0).max(1.0) as u32;
             let nd = d.saturating_add(w);
             if nd < dist[ni] {

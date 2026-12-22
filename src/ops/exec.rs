@@ -60,7 +60,7 @@ pub fn run_exec(
     let sdf_in_path = tmp.path().join("sdf_in.npy");
     let sdf_out_path = tmp.path().join("sdf_out.npy");
 
-    // Convert medical order (x fastest) -> standard C-order (z fastest) for Python/NumPy `arr[x,y,z]`.
+    // Convert Fortran order (x fastest) -> standard C-order (z fastest) for Python/NumPy `arr[x,y,z]`.
     let mut c_roi = vec![0u16; sx * sy * sz];
     let mut c_act = vec![0u8; sx * sy * sz];
     for x in 0..sx {

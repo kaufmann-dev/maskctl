@@ -290,7 +290,7 @@ pub fn estimate_thickness_3d(
 /// - Inside `write_active`, ramps smoothly from `0.0` to `1.0` over `feather_vox` voxels
 ///   away from untouched foreground voxels of the target label (`fg_orig && !write_active`)
 /// - If there are no untouched foreground voxels (e.g., an entire isolated label), returns `1.0`
-///   everywhere inside `write_active` so bone/tooth-air boundaries get full editing strength.
+///   everywhere inside `write_active` so foreground-background boundaries get full editing strength.
 pub fn attachment_feather_weights(
     fg_orig: &[bool],
     write_active: &[bool],
@@ -438,7 +438,7 @@ pub fn local_thickness_at(
 }
 
 /// 1D Gaussian blur along an arbitrary unit voxel-space direction `dir_vox` via trilinear sampling.
-/// Used for tilted CT slice stair-step removal (`destep --normal`) and oblique `blend-seam`.
+/// Used for tilted slice stair-step removal (`destep --normal`) and oblique `blend-seam`.
 pub fn directional_blur_1d(
     field: &[f32],
     dims: [usize; 3],

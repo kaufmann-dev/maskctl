@@ -26,7 +26,7 @@ pub struct LabelInfo {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AnatomyLock {
+pub struct EditLock {
     pub max_deviation_mm: f64,
     pub reference_rev: u64,
     #[serde(default)]
@@ -43,7 +43,7 @@ pub struct Config {
     pub source_dtype: StorageDtype,
     pub created: String,
     pub labels: BTreeMap<u16, LabelInfo>,
-    pub lock: Option<AnatomyLock>,
+    pub lock: Option<EditLock>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,13 +106,13 @@ pub struct PreviewRecord {
 /// Deterministic high-contrast color palette for multi-label volumes.
 pub fn default_label_color(id: u16) -> [u8; 3] {
     const PALETTE: &[[u8; 3]] = &[
-        [135, 175, 225], // 1: mandible steel-blue (distinct from skull ivory!)
-        [85, 220, 235],  // 2: teeth_lower bright cyan
-        [232, 224, 210], // 3: skull warm ivory
+        [135, 175, 225], // 1: steel blue
+        [85, 220, 235],  // 2: bright cyan
+        [232, 224, 210], // 3: warm ivory
         [240, 140, 80],  // 4: orange
-        [130, 215, 130], // 5: sinus_maxillary green
-        [195, 130, 235], // 6: sinus_frontal lavender
-        [250, 215, 85],  // 7: teeth_upper gold
+        [130, 215, 130], // 5: green
+        [195, 130, 235], // 6: lavender
+        [250, 215, 85],  // 7: gold
         [235, 95, 115],  // 8: coral
         [85, 145, 245],  // 9: blue
         [155, 230, 210], // 10: mint
@@ -492,7 +492,7 @@ impl Workspace {
         )))
     }
 
-    /// Parse comma-separated label IDs/names or ranges (e.g. `"2,7"`, `"teeth_upper,teeth_lower"`, `"1-3"`).
+    /// Parse comma-separated label IDs/names or ranges (e.g. `"2,7"`, `"core,shell"`, `"1-3"`).
     pub fn resolve_label_list(&self, spec: &str) -> Result<Vec<u16>> {
         let mut out = Vec::new();
         for part in spec.split(',') {

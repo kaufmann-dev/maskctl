@@ -1,9 +1,9 @@
-//! Anatomically oriented RAS+ camera model for 3D raycasting and exact pixel picking.
+//! RAS+ camera model for 3D raycasting and exact pixel picking.
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
 
-/// Canonical 6 anatomical views in RAS+ world space (`+X=Right, +Y=Anterior, +Z=Superior`).
+/// Canonical 6 axis views in RAS+ world space (`+X=Right, +Y=Anterior, +Z=Superior`).
 /// `(name, label, azimuth_deg, elevation_deg)` where `(0, 0)` looks from `+Y` (anterior).
 pub const OVERVIEW_VIEWS: &[(&str, &str, f64, f64)] = &[
     ("anterior", "anterior (+Y)", 0.0, 0.0),
@@ -81,7 +81,7 @@ impl Camera {
     }
 }
 
-/// Convert anatomical `(azimuth_deg, elevation_deg)` to `(to_camera_unit, safe_up_unit)` in RAS+.
+/// Convert `(azimuth_deg, elevation_deg)` to `(to_camera_unit, safe_up_unit)` in RAS+.
 /// `(0, 0)` looks from `+Y` (anterior) with `+Z` (superior) up; `(90, 0)` looks from `+X` (right).
 pub fn direction_from_angles(azimuth_deg: f64, elevation_deg: f64) -> (DVec3, DVec3) {
     let az = azimuth_deg.to_radians();
