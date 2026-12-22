@@ -20,7 +20,7 @@ names, `sculpt`/`pipeline`/`warp`/`exec` JSON schemas, all 11 render modes,
 - **Scope**: `maskctl` inspects, diagnoses, and surgically edits discrete 3D
   labelmaps (`.nii`, `.nii.gz`, `.nrrd`, `.mha`) and exports them with
   preserved affine and Caret XML `LabelTable`. It does not read DICOM, perform
-  rigid scan registration, or extract triangle meshes.
+  or rigid scan registration.
 - **Always pass `--json`**: Every command prints a single-line JSON envelope on
   stdout (`{"ok":true,...}` or `{"ok":false,"error":{"code":...,"message":...}}`).
   Pass `--fields a,b.c` on verbose queries (`info`, `scan`, `log`, `status`) to
@@ -172,7 +172,12 @@ Never edit blindly. Follow this loop:
      ```sh
      maskctl export edited.nii.gz --json
      ```
-     The exported volume is ready for downstream surface extraction or analysis.
+     For a surface, `maskctl mesh part.stl --labels 1,2 --json` merges the labels
+     into one closed STL in RAS+ mm and leaves the volume unchanged. Compare
+     `pieces`, `cavities`, and `through_holes` with what you expect. `--smooth
+     auto` can leave slight steps on thin rims: look at them up close; `light`
+     moves the surface least, `strong` suits noisy labels but wears down detail.
+     Leave out labels that mark empty space.
      For your own scripts, `maskctl export part.npy --box X0 Y0 Z0 X1 Y1 Z1`
      writes a raw array indexed `[x, y, z]`; `origin_voxel` is its offset.
      `maskctl import part.npy --box X0 Y0 Z0 X1 Y1 Z1 -m "why" --json` commits
@@ -198,6 +203,7 @@ Never edit blindly. Follow this loop:
 | Chain SDF ops with single quantization    | `pipeline -s SEL --steps '[...]'`                                                                                 |
 | Custom Python/NumPy math on padded ROI    | `exec -s SEL --pad 8 --with-sdf --preview -- python3 -c '...'`                                                    |
 | Commit an array edited elsewhere          | `import FILE.npy --box X0 Y0 Z0 X1 Y1 Z1` (or a whole `.nii.gz`/`.nrrd`/`.mha`), `--labels L,...`, `--preview`    |
+| Write labels as a printable surface       | `mesh OUT.stl --labels L,... --smooth auto\|light\|strong`, `--close-slits`, `--transform M.json`                 |
 | Manage labels or split fused structures   | `labels list\|create\|rename\|merge\|delete\|relabel\|separate`                                                   |
 | Supersample / change isotropic voxel grid | `resample --spacing-mm 0.2` (`--preview` checks resulting dimensions/voxels first)                                |
 | Place named landmarks & export            | `landmark set NAME --at X Y Z`, `landmark measure`, `landmark export out.mrk.json`                                |

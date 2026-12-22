@@ -9,6 +9,7 @@ See [AGENTS.md](AGENTS.md) for the complete LLM operating manual, recipes, and p
 - **Pure safe Rust (`unsafe_code = "forbid"`), zero GPU/OpenGL/VTK dependencies**: fast native startup (~5 ms), parallel `rayon` 3D volumetric math, and deterministic pure-CPU 2-level brick raycasting + annotated 2D slice filmstrips.
 - **Multi-label native**: reads and writes `.nii`, `.nii.gz` (preserving NIfTI affine and Caret XML `LabelTable`), `.nrrd` (raw/gzip), and `.mha` (raw/zlib).
 - **Round trip to your own scripts**: `export` any box as a NumPy array and `import` the result as one revision, checked for shape, affine, labels, locks, and claims.
+- **Surface meshes**: `mesh` turns labels into one smooth, closed STL, and refuses to write a surface with open edges or crossing faces.
 - **Reference images**: add the grey-value scan a labelmap came from, see it under label outlines, select by intensity, and pass it to scripts.
 - **Path tests**: check whether two places are connected, how wide the way is, where it is narrowest, and whether it is the only one.
 - **Hole-safe edits**: `--keep-topology` keeps smoothing and carving from piercing thin walls or closing small openings.
@@ -45,6 +46,9 @@ maskctl commit-preview <preview_id> --verify --json
 
 # Export back to NIfTI (with preserved affine and Caret XML label table)
 maskctl export edited.nii.gz --json
+
+# Or write labels as one smooth, closed surface
+maskctl mesh part.stl --labels 1,2 --json
 ```
 
 Add `--json` to any command for a single-line JSON envelope (`{"ok":true,...}` or `{"ok":false,"error":{...}}`), and `--fields a,b.c` to return only selected keys.
