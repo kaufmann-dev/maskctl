@@ -332,7 +332,11 @@ pub enum Commands {
 
     /// Atomically export a revision to .nii, .nii.gz (with Caret XML), .nrrd, or .mha
     Export {
+        /// .nii, .nii.gz, .nrrd, .mha, or .npy (array indexed [x, y, z], no affine)
         output: PathBuf,
+        /// Export only this voxel box (.npy only): X0 Y0 Z0 X1 Y1 Z1
+        #[arg(long, num_args = 6, value_names = ["X0", "Y0", "Z0", "X1", "Y1", "Z1"])]
+        r#box: Option<Vec<u32>>,
         #[arg(long)]
         rev: Option<u64>,
         #[arg(long, value_enum, default_value_t = ExportDtypeArg::Auto)]
@@ -1406,13 +1410,15 @@ fn dispatch(cli: Cli) -> Result<Value> {
             rev,
             dtype,
             strip_metadata,
+            r#box,
         } => {
             let dt = match dtype {
                 ExportDtypeArg::Auto => ExportDtype::Auto,
                 ExportDtypeArg::U8 => ExportDtype::U8,
                 ExportDtypeArg::U16 => ExportDtype::U16,
             };
-            api::export(&ws, &branch, &output, rev, dt, strip_metadata)
+            let bbox = parse_box(r#box.as_deref())?;
+            api::export(&ws, &branch, &output, rev, dt, strip_metadata, bbox)
         }
         Commands::Branch { action } => match action {
             BranchCmd::Create {

@@ -143,6 +143,8 @@ Never edit blindly. Follow this loop:
      maskctl export edited.nii.gz --json
      ```
      The exported volume is ready for downstream surface extraction or analysis.
+     For your own scripts, `maskctl export part.npy --box X0 Y0 Z0 X1 Y1 Z1`
+     writes a raw array indexed `[x, y, z]`; `origin_voxel` is its offset.
 
 ## Operator Selection Guide
 

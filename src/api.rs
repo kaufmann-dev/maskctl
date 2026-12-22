@@ -17,7 +17,8 @@ use crate::analyze::{
     save_scan_selection, scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin,
 };
 use crate::checks::{Check, add_check, list_checks, remove_check, run_checks};
-use crate::codecs::{ExportDtype, load_label_names_json, load_volume, save_volume};
+use crate::codecs::npy::{write_npy_u8, write_npy_u16};
+use crate::codecs::{ExportDtype, StorageDtype, load_label_names_json, load_volume, save_volume};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
 use crate::images::{add_image, list_images, load_image_meta, remove_image};
@@ -65,6 +66,7 @@ use crate::selection::{
     SelectMode, SelectOp, SelectStep, Selection, evaluate_selection_step, label_bbox,
     list_selections, load_selection, save_selection,
 };
+use crate::store::manifest::RevisionManifest;
 use crate::store::workspace::{Workspace, default_label_color};
 use crate::swarm::{
     MergeStrategy, apply_patch, create_branch, delete_branch, export_patch, list_branches,
@@ -218,10 +220,20 @@ pub fn export(
     rev: Option<u64>,
     dtype: ExportDtype,
     strip_metadata: bool,
+    bbox: Option<VoxelBox>,
 ) -> Result<Value> {
     let started = Instant::now();
     let r = ws.resolve_rev(branch, rev)?;
     let man = ws.manifest(r)?;
+    if output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("npy"))
+    {
+        return export_npy(ws, branch, output, r, &man, dtype, bbox, started);
+    }
+    if bbox.is_some() {
+        return Err(MaskctlError::usage("--box works only with .npy output"));
+    }
     let voxels = man.load_full_volume(&ws.objects_dir())?;
     let label_names = ws.label_names_map()?;
     let (fmt, out_dtype, bytes) = save_volume(
@@ -242,6 +254,59 @@ pub fn export(
         "dimensions": man.geometry.dimensions,
         "spacing_mm": man.geometry.spacing,
         "bytes": bytes,
+        "seconds": started.elapsed().as_secs_f64(),
+    }))
+}
+
+/// Raw label array indexed `[x, y, z]`; `origin_voxel` is the volume index of element `[0, 0, 0]`.
+#[allow(clippy::too_many_arguments)]
+fn export_npy(
+    ws: &Workspace,
+    branch: &str,
+    output: &Path,
+    rev: u64,
+    man: &RevisionManifest,
+    dtype: ExportDtype,
+    bbox: Option<VoxelBox>,
+    started: Instant,
+) -> Result<Value> {
+    let dims = man.geometry.dimensions;
+    let bb = match bbox {
+        Some(b) => b
+            .clamped(dims)
+            .ok_or_else(|| MaskctlError::usage("--box is outside volume bounds"))?,
+        None => VoxelBox::full(dims),
+    };
+    let roi = man.load_roi(&ws.objects_dir(), bb)?;
+    let shape = roi.size();
+    let max = roi.data.iter().copied().max().unwrap_or(0);
+    let out_dtype = dtype.resolve(max)?;
+    let [nx, ny, nz] = shape;
+    let c_order = (0..nx).flat_map(|x| {
+        let data = &roi.data;
+        (0..ny).flat_map(move |y| (0..nz).map(move |z| data[x + nx * (y + ny * z)]))
+    });
+    match out_dtype {
+        StorageDtype::U8 => {
+            let data: Vec<u8> = c_order.map(|v| v as u8).collect();
+            write_npy_u8(output, shape, &data)?;
+        }
+        StorageDtype::U16 => {
+            let data: Vec<u16> = c_order.collect();
+            write_npy_u16(output, shape, &data)?;
+        }
+    }
+    let abs = std::fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+    Ok(json!({
+        "output": abs.to_string_lossy(),
+        "revision": rev,
+        "branch": branch,
+        "format": "npy",
+        "dtype": out_dtype,
+        "shape": shape,
+        "origin_voxel": bb.min,
+        "spacing_mm": man.geometry.spacing,
+        "bytes": std::fs::metadata(output)?.len(),
         "seconds": started.elapsed().as_secs_f64(),
     }))
 }

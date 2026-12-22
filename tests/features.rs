@@ -434,3 +434,82 @@ fn voxel_lists_write_everything_or_nothing() {
     let (code, _) = run(&args("shell"));
     assert_eq!(code, 3);
 }
+
+#[test]
+fn messages_reach_the_log_directly_and_through_previews() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [16, 16, 16], |x, _, _| u8::from(x < 8));
+    let dot = |x: &'static str| {
+        [
+            "sculpt", "-l", "shell", "--action", "paint", "--sphere", x, "8", "8", "1",
+        ]
+    };
+    ok(&ws, &[&dot("12")[..], &["-m", "add a dot"]].concat());
+    ok(&ws, &dot("14"));
+    let p = ok(
+        &ws,
+        &[&dot("10")[..], &["--preview", "-m", "from preview"]].concat(),
+    );
+    let id = p["preview_id"].as_str().unwrap();
+    ok(&ws, &["commit-preview", id]);
+    let p = ok(
+        &ws,
+        &["labels", "delete", "shell", "--preview", "-m", "old"],
+    );
+    ok(
+        &ws,
+        &[
+            "commit-preview",
+            p["preview_id"].as_str().unwrap(),
+            "-m",
+            "new",
+        ],
+    );
+    let log = ok(&ws, &["log"]);
+    let msgs: Vec<_> = log["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["message"].clone())
+        .collect();
+    assert_eq!(
+        json!(msgs),
+        json!([null, "add a dot", null, "from preview", "new"])
+    );
+}
+
+#[test]
+fn npy_export_is_indexed_xyz_from_the_box_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [6, 5, 4], |x, y, z| {
+        u8::from((x, y, z) == (4, 1, 3))
+    });
+    let out = dir.path().join("a.npy");
+    let o = out.to_str().unwrap();
+    let v = ok(&ws, &["export", o, "--box", "3", "1", "2", "5", "4", "3"]);
+    assert_eq!(v["shape"], json!([3, 4, 2]));
+    assert_eq!(v["origin_voxel"], json!([3, 1, 2]));
+    let raw = std::fs::read(&out).unwrap();
+    // C order: element [1, 0, 1] is at 1*4*2 + 0*2 + 1.
+    let data = &raw[raw.len() - 24..];
+    assert_eq!(data.iter().position(|&b| b == 1), Some(9));
+    assert_eq!(data.iter().filter(|&&b| b == 1).count(), 1);
+    assert_eq!(ok(&ws, &["export", o])["shape"], json!([6, 5, 4]));
+    let nii = dir.path().join("a.nii.gz");
+    fails(
+        &ws,
+        &[
+            "export",
+            nii.to_str().unwrap(),
+            "--box",
+            "0",
+            "0",
+            "0",
+            "1",
+            "1",
+            "1",
+        ],
+        2,
+        "usage",
+    );
+}

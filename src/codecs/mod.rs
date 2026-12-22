@@ -122,6 +122,20 @@ pub enum ExportDtype {
     U16,
 }
 
+impl ExportDtype {
+    /// Concrete type for labels up to `max_label`; `u8` is refused when it would not fit.
+    pub fn resolve(self, max_label: u16) -> Result<StorageDtype> {
+        match self {
+            Self::U8 if max_label > 255 => Err(MaskctlError::usage(format!(
+                "cannot export as u8: volume contains label ID {max_label} > 255"
+            ))),
+            Self::Auto if max_label > 255 => Ok(StorageDtype::U16),
+            Self::U16 => Ok(StorageDtype::U16),
+            Self::U8 | Self::Auto => Ok(StorageDtype::U8),
+        }
+    }
+}
+
 fn read_raw(path: &Path) -> Result<(VolumeFormat, RawVolume)> {
     if !path.is_file() {
         return Err(MaskctlError::not_found(format!(
@@ -165,24 +179,7 @@ pub fn save_volume(
 ) -> Result<(VolumeFormat, StorageDtype, u64)> {
     let fmt = VolumeFormat::from_path(path)?;
     let max_lbl = voxels.max_label();
-    let out_dtype = match dtype {
-        ExportDtype::Auto => {
-            if max_lbl <= 255 {
-                StorageDtype::U8
-            } else {
-                StorageDtype::U16
-            }
-        }
-        ExportDtype::U8 => {
-            if max_lbl > 255 {
-                return Err(MaskctlError::usage(format!(
-                    "cannot export as u8: volume contains label ID {max_lbl} > 255"
-                )));
-            }
-            StorageDtype::U8
-        }
-        ExportDtype::U16 => StorageDtype::U16,
-    };
+    let out_dtype = dtype.resolve(max_lbl)?;
 
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
