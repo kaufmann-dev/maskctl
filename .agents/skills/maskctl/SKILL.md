@@ -55,7 +55,7 @@ Never edit blindly. Follow this loop:
    maskctl scan jumps --labels shell --axis auto --json
    ```
    Omit `KIND` for a cached full-volume QA summary; pass `jumps`, `stairsteps`,
-   `islands`, `cavities`, `thin`, `spikes`, `contacts`, `symmetry`, or
+   `islands`, `cavities`, `thin`, `necks`, `spikes`, `contacts`, `symmetry`, or
    `asymmetry` to detect ranked clusters, auto-save selections `scan.KIND.1..N`,
    and get a ready-to-run `next` command.
 3. **Choose the right visual or quantitative view**:

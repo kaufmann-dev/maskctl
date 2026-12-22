@@ -6,7 +6,7 @@ You inspect and edit binary and multi-label 3D volumes (`.nii`, `.nii.gz`, `.nrr
 
 1. `maskctl init volume.nii.gz --json`: imports the volume as revision `0` on `main`, preserving the RAS+ affine and Caret XML label table.
 2. `maskctl info --json`: read `dimensions`, `spacing_mm`, `orientation` (`LPS`/`RAS`), and every label's `id`, `name`, `voxels`, and `bbox`.
-3. `maskctl scan --json`: cached full-volume QA overview (islands, cavities, `>1` voxel jumps, Z stair-stepping, spurs/pinches). Narrow with `maskctl scan KIND --json` (`jumps`, `stairsteps`, `islands`, `cavities`, `thin`, `spikes`, `contacts`, `symmetry`, `asymmetry`), which saves `scan.KIND.N` selections and prints a `next` command.
+3. `maskctl scan --json`: cached full-volume QA overview (islands, cavities, `>1` voxel jumps, Z stair-stepping, spurs/pinches). Narrow with `maskctl scan KIND --json` (`jumps`, `stairsteps`, `islands`, `cavities`, `thin`, `necks`, `spikes`, `contacts`, `symmetry`, `asymmetry`), which saves `scan.KIND.N` selections and prints a `next` command.
 4. **See**:
    - `maskctl render --mode raking --view overview --json`: 6 axis views under grazing light to expose stair-stepping; `--mode labels` to inspect all labels; `--labels core` to isolate one label even where labels touch; `--cut-plane x 307 +` to cut the volume open.
    - `maskctl slice --axis coronal --range 160 230 --count 9 --box 270 160 190 345 230 285 --grid --json`: 3×3 filmstrip with **direct voxel coordinate rulers** along top/left margins (read `[x, y, z]` straight off the image—no `pick` needed for 2D slices!). Add `--ghost-adjacent` (cyan = `s-1`, magenta = `s+1`) or `--overlay-jumps` to spot multi-voxel jumps immediately.

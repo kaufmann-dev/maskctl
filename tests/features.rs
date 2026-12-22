@@ -513,3 +513,50 @@ fn npy_export_is_indexed_xyz_from_the_box_origin() {
         "usage",
     );
 }
+
+#[test]
+fn necks_finds_pieces_on_thin_attachments_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [60, 40, 40], |x, y, z| {
+        let within = |lo: [u32; 3], hi: [u32; 3]| {
+            (lo[0]..=hi[0]).contains(&x)
+                && (lo[1]..=hi[1]).contains(&y)
+                && (lo[2]..=hi[2]).contains(&z)
+        };
+        u8::from(
+            within([20, 5, 5], [39, 34, 34]) // main body
+                || within([10, 8, 8], [15, 13, 13]) // cube on a 1×1 strand
+                || within([16, 10, 10], [19, 10, 10])
+                || within([44, 8, 8], [49, 13, 13]) // cube on a 3×3 bar
+                || within([40, 10, 10], [43, 12, 12])
+                || within([44, 20, 20], [57, 33, 20]) // one-voxel plate on a 1×2 strand
+                || within([40, 26, 20], [43, 27, 20])
+                || within([6, 20, 30], [19, 33, 30]), // plate attached along its whole edge
+        )
+    });
+    // Voxel faces are 0.25 mm². Up to 4 faces: the strand cube and the strand plate.
+    let scan = |area: &str, extra: &[&str]| {
+        ok(
+            &ws,
+            &[&["scan", "necks", "--max-area-mm2", area][..], extra].concat(),
+        )
+    };
+    let v = scan("1.0", &[]);
+    assert_eq!(v["total_found"], 2, "{v}");
+    let (a, b) = (&v["items"][0], &v["items"][1]);
+    assert_eq!(a["metrics"]["neck_area_mm2"], 0.25);
+    assert!(
+        (216..=220).contains(&a["count"].as_u64().unwrap()),
+        "cube, maybe some strand: {a}"
+    );
+    assert_eq!(a["metrics"]["neck_center"][1], 10.0);
+    assert_eq!(b["metrics"]["neck_area_mm2"], 0.5);
+    assert!((196..=204).contains(&b["count"].as_u64().unwrap()), "{b}");
+    // Up to 9 faces the bar counts too; the 14-face plate edge never does.
+    assert_eq!(scan("2.25", &[])["total_found"], 3);
+    assert_eq!(scan("1.0", &["--min-voxels", "210"])["total_found"], 1);
+    // A box that slices the main body must not make the cut-off part look like a loose piece.
+    let v = scan("1.0", &["--box", "8", "6", "6", "30", "16", "16"]);
+    assert_eq!(v["total_found"], 1, "{v}");
+    assert_eq!(v["items"][0]["metrics"]["neck_area_mm2"], 0.25);
+}

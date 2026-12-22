@@ -620,6 +620,10 @@ pub enum Commands {
         min_run: usize,
         #[arg(long, default_value_t = 2.0)]
         min_mm: f64,
+        /// necks: report pieces that a cut of at most this area would free (default 6 voxel faces)
+        #[arg(long)]
+        max_area_mm2: Option<f64>,
+        /// islands: largest size counted as debris; necks: smallest piece reported (default 100)
         #[arg(long)]
         min_voxels: Option<u64>,
         #[arg(long, default_value_t = 10)]
@@ -1770,6 +1774,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             max_jump,
             min_run,
             min_mm,
+            max_area_mm2,
             min_voxels,
             limit,
             reference,
@@ -1791,6 +1796,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 max_jump,
                 min_run,
                 min_mm,
+                max_area_mm2,
                 min_voxels,
                 limit,
                 reference,
