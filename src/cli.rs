@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::analyze::path::{Endpoint, PathSpec};
 use crate::api;
+use crate::checks::Check;
 use crate::codecs::ExportDtype;
 use crate::error::{EXIT_OK, MaskctlError, Result};
 use crate::geometry::VoxelBox;
@@ -154,17 +155,20 @@ pub struct PathArgs {
     /// Treat this selection as solid, e.g. to plug a known opening
     #[arg(long, value_name = "SELECTION")]
     pub block: Option<String>,
+    /// Neighbors a step may take: 6 (faces) or 26 (also edges and corners)
+    #[arg(long, value_parser = ["6", "26"], default_value = "6")]
+    pub connectivity: String,
 }
 
 impl PathArgs {
-    fn to_spec(&self, ws: &Workspace, connectivity: &str) -> Result<PathSpec> {
+    fn to_spec(&self, ws: &Workspace) -> Result<PathSpec> {
         Ok(PathSpec {
             from: parse_endpoint(&self.from)?,
             to: parse_endpoint(&self.to)?,
             through: ws.resolve_label_list(&self.through)?,
             bbox: parse_box(self.r#box.as_deref())?,
             block: self.block.clone(),
-            conn26: connectivity == "26",
+            conn26: self.connectivity == "26",
         })
     }
 }
@@ -620,11 +624,14 @@ pub enum Commands {
     Path {
         #[command(flatten)]
         route: PathArgs,
-        /// Neighbors a step may take: 6 (faces) or 26 (also edges and corners)
-        #[arg(long, value_parser = ["6", "26"], default_value = "6")]
-        connectivity: String,
         #[arg(long)]
         rev: Option<u64>,
+    },
+
+    /// Save facts that must stay true and re-test them after edits (`run` exits 3 on any failure)
+    Check {
+        #[command(subcommand)]
+        action: CheckCmd,
     },
 
     /// Show, set, or clear the workspace edit lock (max surface deviation + protected labels/selections)
@@ -1031,6 +1038,101 @@ pub enum ImageCmd {
     Rm {
         name: String,
     },
+}
+
+#[derive(Subcommand)]
+pub enum CheckCmd {
+    /// Add or replace a check; it runs once and is refused if it cannot run
+    Add {
+        name: String,
+        #[command(subcommand)]
+        kind: CheckKind,
+    },
+    List,
+    Rm {
+        name: String,
+    },
+    /// Run all checks, or only NAMES
+    Run {
+        names: Vec<String>,
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum CheckKind {
+    /// Two places are connected (see `path`), optionally with a minimum width
+    Connected {
+        #[command(flatten)]
+        route: PathArgs,
+        /// Smallest allowed `radius_mm` as reported by `path`
+        #[arg(long)]
+        min_radius_mm: Option<f64>,
+    },
+    /// Two places are not connected (see `path`)
+    Separated {
+        #[command(flatten)]
+        route: PathArgs,
+    },
+    /// Labels are voxel-identical to an earlier revision
+    LabelUnchanged {
+        /// Comma-separated label IDs/names
+        #[arg(long)]
+        labels: String,
+        #[arg(long, value_name = "REV")]
+        since: u64,
+    },
+    /// Labels together form at most MAX connected pieces
+    MaxComponents {
+        /// Comma-separated label IDs/names
+        #[arg(long)]
+        labels: String,
+        #[arg(long)]
+        max: usize,
+    },
+    /// Two label groups never share a voxel face
+    NoContact {
+        /// Comma-separated label IDs/names (0 = background)
+        #[arg(long)]
+        a: String,
+        /// Comma-separated label IDs/names (0 = background)
+        #[arg(long)]
+        b: String,
+        /// Only look inside this voxel box: X0 Y0 Z0 X1 Y1 Z1
+        #[arg(long, num_args = 6, value_names = ["X0", "Y0", "Z0", "X1", "Y1", "Z1"])]
+        r#box: Option<Vec<u32>>,
+    },
+}
+
+impl CheckKind {
+    fn to_check(&self, ws: &Workspace) -> Result<Check> {
+        Ok(match self {
+            Self::Connected {
+                route,
+                min_radius_mm,
+            } => Check::Connected {
+                path: route.to_spec(ws)?,
+                min_radius_mm: *min_radius_mm,
+            },
+            Self::Separated { route } => Check::Separated {
+                path: route.to_spec(ws)?,
+            },
+            Self::LabelUnchanged { labels, since } => Check::LabelUnchanged {
+                labels: ws.resolve_label_list(labels)?,
+                since: *since,
+            },
+            Self::MaxComponents { labels, max } => Check::MaxComponents {
+                labels: ws.resolve_label_list(labels)?,
+                max: *max,
+            },
+            Self::NoContact { a, b, r#box } => Check::NoContact {
+                a: ws.resolve_label_list(a)?,
+                b: ws.resolve_label_list(b)?,
+                bbox: parse_box(r#box.as_deref())?,
+            },
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -1618,11 +1720,15 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 rev,
             )
         }
-        Commands::Path {
-            route,
-            connectivity,
-            rev,
-        } => api::path(&ws, &branch, &route.to_spec(&ws, &connectivity)?, rev),
+        Commands::Path { route, rev } => api::path(&ws, &branch, &route.to_spec(&ws)?, rev),
+        Commands::Check { action } => match action {
+            CheckCmd::Add { name, kind } => {
+                api::check_add(&ws, &branch, &name, kind.to_check(&ws)?)
+            }
+            CheckCmd::List => api::check_list(&ws),
+            CheckCmd::Rm { name } => api::check_rm(&ws, &name),
+            CheckCmd::Run { names, rev } => api::check_run(&ws, &branch, rev, &names),
+        },
         Commands::Lock {
             max_deviation_mm,
             reference,

@@ -244,3 +244,102 @@ fn path_finds_leaks_and_measures_the_widest_way() {
         true
     );
 }
+
+#[test]
+fn saved_checks_pass_then_catch_each_kind_of_damage() {
+    // `core` cube inside a `shell` cube; a wall splits the space beside it.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [30, 12, 12], |x, y, z| {
+        let within = |lo: u32, hi: u32| [x, y, z].iter().all(|v| (lo..=hi).contains(v));
+        if within(4, 6) {
+            2
+        } else {
+            u8::from(within(2, 8) || x == 20)
+        }
+    });
+    let add = |args: &[&str]| ok(&ws, &[&["check", "add"], args].concat());
+    let wall = ["--from", "15", "6", "6", "--to", "25", "6", "6"];
+    add(&[&["wall", "separated"], &wall[..]].concat());
+    add(&[
+        "kept",
+        "label-unchanged",
+        "--labels",
+        "core",
+        "--since",
+        "0",
+    ]);
+    add(&[
+        "pieces",
+        "max-components",
+        "--labels",
+        "shell",
+        "--max",
+        "2",
+    ]);
+    add(&["covered", "no-contact", "--a", "core", "--b", "0"]);
+    let v = add(&[
+        "way",
+        "connected",
+        "--from",
+        "0",
+        "0",
+        "0",
+        "--to",
+        "15",
+        "6",
+        "6",
+        "--min-radius-mm",
+        "0.5",
+    ]);
+    assert_eq!(v["passed"], true);
+    fails(
+        &ws,
+        &[
+            "check",
+            "add",
+            "x",
+            "separated",
+            "--from",
+            "20",
+            "1",
+            "1",
+            "--to",
+            "0",
+            "0",
+            "0",
+        ],
+        2,
+        "usage",
+    );
+    fails(
+        &ws,
+        &["check", "add", "x", "no-contact", "--a", "1", "--b", "1,2"],
+        2,
+        "usage",
+    );
+    assert_eq!(
+        ok(&ws, &["check", "run"])["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+
+    // Drill through the wall and into the core, close the way, and drop an island.
+    let batch = dir.path().join("batch.json");
+    std::fs::write(
+        &batch,
+        r#"[{"op":"box","action":"erase","label":1,"min":[20,6,6],"max":[20,6,6]},
+            {"op":"box","action":"erase","label":1,"min":[7,5,5],"max":[8,5,5]},
+            {"op":"box","action":"erase","label":2,"min":[6,5,5],"max":[6,5,5]},
+            {"op":"box","action":"paint","label":1,"min":[12,0,0],"max":[12,11,11]}]"#,
+    )
+    .unwrap();
+    ok(&ws, &["sculpt", "--file", batch.to_str().unwrap()]);
+    let e = fails(&ws, &["check", "run"], 3, "checks_failed");
+    let failed = &e["error"]["failed"];
+    assert_eq!(*failed, json!(["covered", "kept", "pieces", "wall", "way"]));
+    ok(&ws, &["check", "run", "--rev", "0"]);
+    ok(&ws, &["check", "rm", "way"]);
+    fails(&ws, &["check", "run", "way"], 1, "not_found");
+}

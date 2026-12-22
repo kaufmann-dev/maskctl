@@ -340,6 +340,10 @@ impl Workspace {
         p
     }
 
+    pub fn checks_path(&self) -> PathBuf {
+        self.root.join("checks.json")
+    }
+
     pub fn landmarks_path(&self) -> PathBuf {
         self.root.join("landmarks.json")
     }

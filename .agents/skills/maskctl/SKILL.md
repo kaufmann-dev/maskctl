@@ -90,6 +90,16 @@ Never edit blindly. Follow this loop:
      selection `path.route`. `--connectivity 26` also finds corner-only leaks;
      `--block SEL` plugs a known opening. With `--box`, check `leaves_box`
      before calling something sealed: `true` means a detour outside is possible.
+   - **Keep it true**: save what later edits must not break, then re-test all of it
+     with one command (exit 3 if anything fails):
+     ```sh
+     maskctl check add passage connected --from 20 60 60 --to 90 60 60 --min-radius-mm 1.0
+     maskctl check add wall separated --from 120 80 60 --to 160 80 60 --connectivity 26
+     maskctl check add core-kept label-unchanged --labels core --since 0
+     maskctl check add one-piece max-components --labels shell --max 1
+     maskctl check add covered no-contact --a core --b 0
+     maskctl check run --json
+     ```
    - **Exact 3D pixel → voxel unprojection**: `maskctl pick <meta.json> U V [U V ...] --json`
      returns `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`,
      `face_normal`, and `smooth_normal`.

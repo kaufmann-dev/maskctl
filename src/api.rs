@@ -16,6 +16,7 @@ use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
 use crate::analyze::{
     save_scan_selection, scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin,
 };
+use crate::checks::{Check, add_check, list_checks, remove_check, run_checks};
 use crate::codecs::{ExportDtype, load_label_names_json, load_volume, save_volume};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
@@ -1555,6 +1556,29 @@ pub fn path(ws: &Workspace, branch: &str, spec: &PathSpec, rev: Option<u64>) -> 
     out["selection"] = json!(res.route.is_some().then_some(ROUTE_SELECTION));
     out["seconds"] = json!(started.elapsed().as_secs_f64());
     Ok(out)
+}
+
+// --------------------------------------------------------------------------- Saved checks
+
+pub fn check_add(ws: &Workspace, branch: &str, name: &str, check: Check) -> Result<Value> {
+    add_check(ws, branch, name, check)
+}
+
+pub fn check_list(ws: &Workspace) -> Result<Value> {
+    list_checks(ws)
+}
+
+pub fn check_rm(ws: &Workspace, name: &str) -> Result<Value> {
+    remove_check(ws, name)
+}
+
+pub fn check_run(
+    ws: &Workspace,
+    branch: &str,
+    rev: Option<u64>,
+    names: &[String],
+) -> Result<Value> {
+    run_checks(ws, branch, rev, names)
 }
 
 // --------------------------------------------------------------------------- Edit lock & landmarks

@@ -2,6 +2,7 @@
 
 pub mod analyze;
 pub mod api;
+pub mod checks;
 pub mod cli;
 pub mod codecs;
 pub mod error;
