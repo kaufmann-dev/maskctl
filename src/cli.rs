@@ -13,6 +13,7 @@ use crate::checks::Check;
 use crate::codecs::ExportDtype;
 use crate::error::{EXIT_OK, MaskctlError, Result};
 use crate::geometry::VoxelBox;
+use crate::mesh::{MeshParams, Smoothing};
 use crate::ops::cleanup::{CleanParams, MorphOp};
 use crate::ops::dejump::{DejumpMode, DejumpParams};
 use crate::ops::destep::DestepParams;
@@ -245,6 +246,13 @@ pub enum ExportDtypeArg {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+pub enum SmoothingArg {
+    Auto,
+    Light,
+    Strong,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 pub enum MergeStrategyArg {
     Fail,
     Ours,
@@ -409,6 +417,29 @@ pub enum Commands {
         dtype: ExportDtypeArg,
         #[arg(long)]
         strip_metadata: bool,
+    },
+
+    /// Write labels as one smooth, closed .stl surface in RAS+ mm; the labels themselves stay unchanged
+    Mesh {
+        /// Binary .stl file
+        output: PathBuf,
+        /// Comma-separated IDs or names that become one surface (default: the only label there is)
+        #[arg(long)]
+        labels: Option<String>,
+        /// auto keeps small detail and smooths broad surfaces; strong is for noisy labels
+        #[arg(long, value_enum, default_value_t = SmoothingArg::Auto)]
+        smooth: SmoothingArg,
+        /// Surface error allowed when removing triangles; 0 keeps them all (default: 0.05 voxel)
+        #[arg(long)]
+        max_error_mm: Option<f64>,
+        /// Fill pinholes and slits up to about one by two voxels that run right through; larger gaps stay
+        #[arg(long)]
+        close_slits: bool,
+        /// JSON file with a 4x4 matrix (array of rows) applied to the RAS+ mm coordinates
+        #[arg(long)]
+        transform: Option<PathBuf>,
+        #[arg(long)]
+        rev: Option<u64>,
     },
 
     /// Manage branches for parallel editing
@@ -1570,6 +1601,35 @@ fn dispatch(cli: Cli) -> Result<Value> {
             };
             let bbox = parse_box(r#box.as_deref())?;
             api::export(&ws, &branch, &output, rev, dt, strip_metadata, bbox)
+        }
+        Commands::Mesh {
+            output,
+            labels,
+            smooth,
+            max_error_mm,
+            close_slits,
+            transform,
+            rev,
+        } => {
+            let params = MeshParams {
+                smoothing: match smooth {
+                    SmoothingArg::Auto => Smoothing::Auto,
+                    SmoothingArg::Light => Smoothing::Light,
+                    SmoothingArg::Strong => Smoothing::Strong,
+                },
+                max_error_mm,
+                close_slits,
+            };
+            let labels = labels.as_deref();
+            api::mesh(
+                &ws,
+                &branch,
+                &output,
+                rev,
+                labels,
+                transform.as_deref(),
+                params,
+            )
         }
         Commands::Branch { action } => match action {
             BranchCmd::Create {

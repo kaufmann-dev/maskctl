@@ -11,6 +11,7 @@ pub mod images;
 pub mod landmarks;
 pub mod lock;
 pub mod math;
+pub mod mesh;
 pub mod ops;
 pub mod parallel;
 pub mod render;

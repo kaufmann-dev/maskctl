@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use glam::DVec3;
+use glam::{DMat4, DVec3};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
@@ -25,13 +25,14 @@ use crate::checks::{Check, add_check, list_checks, remove_check, run_checks};
 use crate::codecs::npy::{write_npy_u8, write_npy_u16};
 use crate::codecs::{ExportDtype, StorageDtype, load_label_names_json, load_volume, save_volume};
 use crate::error::{MaskctlError, Result};
-use crate::geometry::VoxelBox;
+use crate::geometry::{Matrix4, VoxelBox, row_major_to_dmat4};
 use crate::images::{add_image, list_images, load_image_meta, remove_image};
 use crate::landmarks::{
     export_slicer_mrk, load_landmarks, measure_landmarks, remove_landmark, set_landmark,
 };
 use crate::lock::{clear_lock, set_lock};
 use crate::math::edt::sdf_3d;
+use crate::mesh::{MeshParams, mesh_labels};
 use crate::ops::cleanup::{CleanParams, MorphOp, clean_mask, morph_mask};
 use crate::ops::dejump::{DejumpParams, dejump_mask};
 use crate::ops::destep::{DestepParams, destep_sdf};
@@ -78,7 +79,7 @@ use crate::selection::{
     list_selections, load_selection, save_selection,
 };
 use crate::store::manifest::RevisionManifest;
-use crate::store::workspace::{Workspace, default_label_color};
+use crate::store::workspace::{Workspace, default_label_color, write_atomic};
 
 // --------------------------------------------------------------------------- Workspace / History
 
@@ -366,6 +367,87 @@ pub fn export(
         "bytes": bytes,
         "seconds": started.elapsed().as_secs_f64(),
     }))
+}
+
+/// Write the chosen labels as one closed binary STL in RAS+ millimetres, or nothing if it is flawed.
+pub fn mesh(
+    ws: &Workspace,
+    branch: &str,
+    output: &Path,
+    rev: Option<u64>,
+    labels_spec: Option<&str>,
+    transform: Option<&Path>,
+    params: MeshParams,
+) -> Result<Value> {
+    let started = Instant::now();
+    if !output
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("stl"))
+    {
+        return Err(MaskctlError::usage("the output must be an .stl file"));
+    }
+    if params
+        .max_error_mm
+        .is_some_and(|e| !e.is_finite() || e < 0.0)
+    {
+        return Err(MaskctlError::usage("--max-error-mm must be 0 or more"));
+    }
+    let r = ws.resolve_rev(branch, rev)?;
+    let man = ws.manifest(r)?;
+    let present: Vec<u16> = man.label_stats(&ws.objects_dir())?.into_keys().collect();
+    let labels = match labels_spec {
+        Some(s) => ws.resolve_label_list(s)?,
+        None if present.len() == 1 => present.clone(),
+        None => {
+            return Err(MaskctlError::usage_with(
+                "choose what to mesh with --labels; they become one surface",
+                json!({ "labels": present }),
+            ));
+        }
+    };
+    if let Some(missing) = labels.iter().find(|l| !present.contains(l)) {
+        return Err(MaskctlError::not_found(format!(
+            "label {missing} has no voxels in revision {r}"
+        )));
+    }
+    let extra = match transform {
+        Some(path) => read_transform(path)?,
+        None => DMat4::IDENTITY,
+    };
+    let bbox = label_bbox(&man, &labels)
+        .ok_or_else(|| MaskctlError::Internal("labels without a bounding box".into()))?;
+    let roi = man.load_roi(&ws.objects_dir(), bbox)?;
+    let to_world = extra * row_major_to_dmat4(man.geometry.index_to_world);
+    let (bytes, report) = mesh_labels(roi, &labels, to_world, params)?;
+    write_atomic(output, &bytes)?;
+    let abs = std::fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+    let mut out = json!({
+        "output": abs.to_string_lossy(),
+        "revision": r,
+        "branch": branch,
+        "labels": labels,
+        "bytes": bytes.len(),
+        "seconds": started.elapsed().as_secs_f64(),
+    });
+    if let (Value::Object(out), Value::Object(report)) = (&mut out, serde_json::to_value(report)?) {
+        out.extend(report);
+    }
+    Ok(out)
+}
+
+/// A 4x4 matrix as a JSON array of rows, applied after the volume's own affine.
+fn read_transform(path: &Path) -> Result<DMat4> {
+    let bad = |why: &str| MaskctlError::usage(format!("{}: {why}", path.display()));
+    let rows: Matrix4 = serde_json::from_slice(&std::fs::read(path)?)
+        .map_err(|_| bad("expected a 4x4 matrix as a JSON array of rows"))?;
+    if rows[3] != [0.0, 0.0, 0.0, 1.0] {
+        return Err(bad("the last row must be 0 0 0 1"));
+    }
+    let m = row_major_to_dmat4(rows);
+    if !m.determinant().is_finite() || m.determinant().abs() < 1e-12 {
+        return Err(bad("the matrix is singular"));
+    }
+    Ok(m)
 }
 
 /// Raw label array indexed `[x, y, z]`; `origin_voxel` is the volume index of element `[0, 0, 0]`.

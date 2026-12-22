@@ -131,13 +131,20 @@ pub fn default_label_color(id: u16) -> [u8; 3] {
 }
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    write_atomic(path, &serde_json::to_vec_pretty(val)?)
+}
+
+/// Write the whole file or leave what was there.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
     fs::create_dir_all(parent)?;
-    let bytes = serde_json::to_vec_pretty(val)?;
     let mut tmp = tempfile::Builder::new()
-        .prefix(".tmp-json-")
+        .prefix(".tmp-")
         .tempfile_in(parent)?;
-    tmp.write_all(&bytes)?;
+    tmp.write_all(bytes)?;
     tmp.flush()?;
     tmp.persist(path).map_err(|e| MaskctlError::Io(e.error))?;
     Ok(())
