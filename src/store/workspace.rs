@@ -81,6 +81,8 @@ pub struct RevisionMeta {
     pub changed_bbox: Option<VoxelBox>,
     pub label_deltas: BTreeMap<u16, i64>,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
     pub result: Value,
 }
 
@@ -93,6 +95,8 @@ pub struct PreviewRecord {
     pub args: Value,
     pub stats: ChangeStats,
     pub summary: String,
+    #[serde(default)]
+    pub message: Option<String>,
     pub metrics: Value,
     pub created: String,
     #[serde(default)]
@@ -157,6 +161,8 @@ pub fn check_ref_name(name: &str, kind: &str) -> Result<()> {
 #[derive(Clone, Debug)]
 pub struct Workspace {
     pub root: PathBuf,
+    /// Message stored with every revision or preview this process writes.
+    pub message: Option<String>,
 }
 
 impl Workspace {
@@ -187,6 +193,7 @@ impl Workspace {
 
         let ws = Self {
             root: root.to_path_buf(),
+            message: None,
         };
         let manifest = RevisionManifest::from_voxel_buffer(
             &ws.objects_dir(),
@@ -252,6 +259,7 @@ impl Workspace {
             changed_bbox: manifest.foreground_bbox(),
             label_deltas: present.iter().map(|(&k, (c, _))| (k, *c as i64)).collect(),
             summary: format!("init from {}", source.display()),
+            message: None,
             result: json!({}),
         };
 
@@ -285,6 +293,7 @@ impl Workspace {
         }
         Ok(Self {
             root: root.to_path_buf(),
+            message: None,
         })
     }
 
@@ -706,6 +715,7 @@ impl Workspace {
                 changed_bbox: stats.changed_bbox,
                 label_deltas: stats.label_deltas.clone(),
                 summary,
+                message: self.message.clone(),
                 result,
             };
 

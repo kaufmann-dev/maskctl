@@ -56,7 +56,17 @@ pub struct Cli {
 }
 
 #[derive(Args, Clone, Debug)]
+pub struct MessageArg {
+    /// Why this edit is made; stored with the revision and shown by `log`
+    #[arg(short = 'm', long)]
+    pub message: Option<String>,
+}
+
+#[derive(Args, Clone, Debug)]
 pub struct CommonEditArgs {
+    #[command(flatten)]
+    pub note: MessageArg,
+
     /// Target selection name
     #[arg(short = 's', long)]
     pub selection: Option<String>,
@@ -346,6 +356,8 @@ pub enum Commands {
     /// Exact O(changed-chunks) voxel-level 3-way merge of a worker branch
     Merge {
         source: String,
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(long, default_value = "main")]
         into: String,
         #[arg(long, value_enum, default_value_t = MergeStrategyArg::Fail)]
@@ -928,6 +940,8 @@ pub enum Commands {
 
     /// Smooth multi-label SDF resampling to a new isotropic spacing (mm)
     Resample {
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(long)]
         spacing_mm: f64,
         #[arg(long)]
@@ -967,9 +981,46 @@ pub enum Commands {
     /// Promote a previously generated `--preview` or `--sweep` candidate directly to a commit
     CommitPreview {
         preview_id: String,
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(long)]
         verify: bool,
     },
+}
+
+impl Commands {
+    /// The `-m` text of a committing command.
+    fn message(&self) -> Option<&str> {
+        let note = match self {
+            Self::Destep { edit, .. }
+            | Self::BlendSeam { edit, .. }
+            | Self::Dejump { edit, .. }
+            | Self::Smooth { edit, .. }
+            | Self::Sharpen { edit, .. }
+            | Self::Straighten { edit, .. }
+            | Self::Warp { edit, .. }
+            | Self::Sculpt { edit, .. }
+            | Self::Clean { edit, .. }
+            | Self::Morph { edit, .. }
+            | Self::Pipeline { edit, .. }
+            | Self::Exec { edit, .. } => &edit.note,
+            Self::CommitPreview { note, .. }
+            | Self::Merge { note, .. }
+            | Self::Resample { note, .. }
+            | Self::Patch {
+                action: PatchCmd::Apply { note, .. },
+            }
+            | Self::Labels {
+                action:
+                    LabelsCmd::Merge { note, .. }
+                    | LabelsCmd::Delete { note, .. }
+                    | LabelsCmd::Relabel { note, .. }
+                    | LabelsCmd::Separate { note, .. },
+            } => note,
+            _ => return None,
+        };
+        note.message.as_deref()
+    }
 }
 
 #[derive(Subcommand)]
@@ -1025,6 +1076,8 @@ pub enum PatchCmd {
     },
     Apply {
         patch: PathBuf,
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(long, value_enum, default_value_t = MergeStrategyArg::Fail)]
         strategy: MergeStrategyArg,
         #[arg(long)]
@@ -1187,6 +1240,8 @@ pub enum LabelsCmd {
     Merge {
         src: String,
         dst: String,
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(long)]
         preview: bool,
         #[arg(long)]
@@ -1194,12 +1249,16 @@ pub enum LabelsCmd {
     },
     Delete {
         target: String,
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(long)]
         preview: bool,
         #[arg(long)]
         verify: bool,
     },
     Relabel {
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(short = 's', long)]
         selection: String,
         #[arg(long)]
@@ -1212,6 +1271,8 @@ pub enum LabelsCmd {
         verify: bool,
     },
     Separate {
+        #[command(flatten)]
+        note: MessageArg,
         #[arg(short = 'l', long)]
         label: String,
         #[arg(long)]
@@ -1323,7 +1384,8 @@ fn dispatch(cli: Cli) -> Result<Value> {
         return api::init(&ws_root, &input, label_names.as_deref(), force);
     }
 
-    let ws = Workspace::open(&ws_root)?;
+    let mut ws = Workspace::open(&ws_root)?;
+    ws.message = cli.command.message().map(str::to_string);
     let branch = ws.resolve_branch(cli.branch.as_deref())?;
 
     match cli.command {
@@ -1391,6 +1453,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             ClaimCmd::Release { name } => api::claim_release(&ws, &name),
         },
         Commands::Merge {
+            note: _,
             source,
             into,
             strategy,
@@ -1401,6 +1464,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 api::patch_export(&ws, &branch, from, to, &output)
             }
             PatchCmd::Apply {
+                note: _,
                 patch,
                 strategy,
                 dry_run,
@@ -2270,6 +2334,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             LabelsCmd::Create { name, id } => api::labels_create(&ws, &name, id),
             LabelsCmd::Rename { target, new_name } => api::labels_rename(&ws, &target, &new_name),
             LabelsCmd::Merge {
+                note: _,
                 src,
                 dst,
                 preview,
@@ -2288,6 +2353,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 },
             ),
             LabelsCmd::Delete {
+                note: _,
                 target,
                 preview,
                 verify,
@@ -2304,6 +2370,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 },
             ),
             LabelsCmd::Relabel {
+                note: _,
                 selection,
                 from,
                 to,
@@ -2324,6 +2391,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 },
             ),
             LabelsCmd::Separate {
+                note: _,
                 label,
                 seed_a,
                 seed_b,
@@ -2353,6 +2421,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
             ),
         },
         Commands::Resample {
+            note: _,
             spacing_mm,
             preview,
         } => api::resample(&ws, &branch, spacing_mm, preview),
@@ -2401,9 +2470,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 &opts,
             )
         }
-        Commands::CommitPreview { preview_id, verify } => {
-            api::commit_preview_cmd(&ws, &branch, &preview_id, verify)
-        }
+        Commands::CommitPreview {
+            preview_id,
+            verify,
+            note: _,
+        } => api::commit_preview_cmd(&ws, &branch, &preview_id, verify),
     }
 }
 

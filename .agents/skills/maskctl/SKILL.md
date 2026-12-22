@@ -130,6 +130,7 @@ Never edit blindly. Follow this loop:
      change better than 3D raycasts (`straighten` automatically uses coronal).
    - Note: committing anything else on the branch invalidates pending previews
      (`branch_head_moved`, exit `1`).
+   - Add `-m "why"` to any command that commits or previews; `log` shows it.
 6. **Guard, verify, and export**:
    - Protect everything else globally with
      `maskctl lock --max-deviation-mm 2.0 --protect-label core --json`

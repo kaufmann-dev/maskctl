@@ -491,6 +491,7 @@ pub fn finalize_edit(
             args,
             stats: stats.clone(),
             summary: summary.clone(),
+            message: ws.message.clone(),
             metrics: metrics.clone(),
             created: now_iso(),
             render_only_labels: opts.render_only_labels.clone(),
@@ -637,6 +638,11 @@ pub fn commit_preview(
         &rec.stats,
         rec.stats.changed_bbox,
     )?;
+    // A message given now wins over the one stored when the preview was made.
+    let ws = &Workspace {
+        root: ws.root.clone(),
+        message: ws.message.clone().or_else(|| rec.message.clone()),
+    };
     let meta = ws.commit_manifest(
         branch,
         head,
@@ -736,6 +742,7 @@ where
             args: json!({ param_name: val }),
             stats: stats.clone(),
             summary,
+            message: ws.message.clone(),
             metrics: metrics.clone(),
             created: now_iso(),
             render_only_labels: only_labels.map(|s| s.to_vec()),
