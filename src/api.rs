@@ -1658,7 +1658,14 @@ pub fn scan(
 /// Name of the selection that holds the last route found by `path`.
 const ROUTE_SELECTION: &str = "path.route";
 
-pub fn path(ws: &Workspace, branch: &str, spec: &PathSpec, rev: Option<u64>) -> Result<Value> {
+/// `image` repeats the same search on a reference image: its name and the range of open values.
+pub fn path(
+    ws: &Workspace,
+    branch: &str,
+    spec: &PathSpec,
+    image: Option<(&str, [f32; 2])>,
+    rev: Option<u64>,
+) -> Result<Value> {
     let started = Instant::now();
     let r = ws.resolve_rev(branch, rev)?;
     let man = ws.manifest(r)?;
@@ -1667,6 +1674,21 @@ pub fn path(ws: &Workspace, branch: &str, spec: &PathSpec, rev: Option<u64>) -> 
         save_scan_selection(ws, branch, r, ROUTE_SELECTION, &route.voxels)?;
     }
     let mut out = path_json(&man, &res);
+    if let Some((name, [lo, hi])) = image {
+        crate::images::load_image_meta(ws, name)?;
+        // An endpoint can be closed in the image alone; that must not hide the labelmap's result.
+        let mut side = match find_path(ws, branch, &man, spec, Space::Image { name, lo, hi }) {
+            Ok(res) => {
+                let mut side = path_json(&man, &res);
+                side["no_data_voxels"] = json!(res.no_data);
+                side
+            }
+            Err(e) => json!({ "error": e.to_string() }),
+        };
+        side["name"] = json!(name);
+        side["open_range"] = json!([lo, hi]);
+        out["image"] = side;
+    }
     out["revision"] = json!(r);
     out["selection"] = json!(res.route.is_some().then_some(ROUTE_SELECTION));
     out["seconds"] = json!(started.elapsed().as_secs_f64());

@@ -59,6 +59,8 @@ pub struct PathResult {
     /// Closing the opening at the route's narrowest point disconnects the two places. `None` when
     /// that point has no closed cross-section inside the box.
     pub only_way: Option<bool>,
+    /// Searched voxels without image data, which count as closed.
+    pub no_data: u64,
 }
 
 /// What counts as open.
@@ -469,6 +471,7 @@ pub fn find_path(
         return Err(MaskctlError::usage("--via can be given at most 8 times"));
     }
     let grid = Grid::new(bbox, spec.conn26);
+    let mut no_data = 0;
     let mut open: Vec<bool> = match space {
         Space::Labels => manifest
             .load_roi(&ws.objects_dir(), bbox)?
@@ -476,10 +479,11 @@ pub fn find_path(
             .par_iter()
             .map(|v| spec.through.contains(v))
             .collect(),
-        Space::Image { name, lo, hi } => sample_image(ws, name, &manifest.geometry, bbox)?
-            .par_iter()
-            .map(|v| (lo..=hi).contains(v))
-            .collect(),
+        Space::Image { name, lo, hi } => {
+            let values = sample_image(ws, name, &manifest.geometry, bbox)?;
+            no_data = values.par_iter().filter(|v| v.is_nan()).count() as u64;
+            values.par_iter().map(|v| (lo..=hi).contains(v)).collect()
+        }
     };
     for (name, keep) in [(&spec.block, false), (&spec.within, true)] {
         if let Some(name) = name {
@@ -518,6 +522,7 @@ pub fn find_path(
         reachable,
         leaves_box,
         only_way: None,
+        no_data,
     };
     if std::iter::once(&to)
         .chain(&via)

@@ -697,6 +697,12 @@ pub enum Commands {
     Path {
         #[command(flatten)]
         route: PathArgs,
+        /// Also run the search in this reference image and report it under `image`
+        #[arg(long, value_name = "NAME", requires = "open_range")]
+        image: Option<String>,
+        /// Image values that count as open
+        #[arg(long, num_args = 2, value_names = ["LO", "HI"], requires = "image", allow_negative_numbers = true)]
+        open_range: Option<Vec<f32>>,
         #[arg(long)]
         rev: Option<u64>,
     },
@@ -1873,7 +1879,17 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 rev,
             )
         }
-        Commands::Path { route, rev } => api::path(&ws, &branch, &route.to_spec(&ws)?, rev),
+        Commands::Path {
+            route,
+            image,
+            open_range,
+            rev,
+        } => {
+            let image = image
+                .as_deref()
+                .zip(open_range.as_deref().map(|r| [r[0], r[1]]));
+            api::path(&ws, &branch, &route.to_spec(&ws)?, image, rev)
+        }
         Commands::Check { action } => match action {
             CheckCmd::Add { name, kind } => {
                 api::check_add(&ws, &branch, &name, kind.to_check(&ws)?)

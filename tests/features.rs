@@ -336,6 +336,55 @@ fn via_checks_the_named_opening_not_the_wide_one_beside_it() {
 }
 
 #[test]
+fn path_measures_the_same_opening_in_labels_and_image() {
+    // The label opening is 3x3; in the image it is 5x5. The image ends at x = 22.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = walled(dir.path(), |_, y, z| {
+        (5..=7).contains(&y) && (5..=7).contains(&z)
+    });
+    let mut bytes = b"NRRD0004\ntype: short\ndimension: 3\nsizes: 23 12 12\nendian: little\n\
+        encoding: raw\nspace: right-anterior-superior\n\
+        space directions: (0.5,0,0) (0,0.5,0) (0,0,0.5)\nspace origin: (0,0,0)\n\n"
+        .to_vec();
+    for z in 0..12 {
+        for y in 0..12 {
+            for x in 0..23 {
+                let wall =
+                    (10..=12).contains(&x) && !((4..=8).contains(&y) && (4..=8).contains(&z));
+                bytes.extend((if wall { 900i16 } else { -100 }).to_le_bytes());
+            }
+        }
+    }
+    let img = dir.path().join("scan.nrrd");
+    std::fs::write(&img, bytes).unwrap();
+    ok(&ws, &["image", "add", "scan", img.to_str().unwrap()]);
+    let with = |range: [&str; 2]| {
+        let image = ["--image", "scan", "--open-range", range[0], range[1]];
+        ok(&ws, &[&LEFT_TO_RIGHT[..], &image].concat())
+    };
+    let v = with(["-200", "300"]);
+    assert_eq!(
+        (&v["radius_vox"], &v["image"]["radius_vox"]),
+        (&json!(2.0), &json!(3.0))
+    );
+    assert_eq!(v["image"]["no_data_voxels"], 144);
+    // Nothing is open in this range: the labelmap's result must survive.
+    let v = with(["2000", "3000"]);
+    assert_eq!(v["radius_vox"], 2.0);
+    assert!(v["image"]["error"].is_string());
+    fails(
+        &ws,
+        &[
+            &LEFT_TO_RIGHT[..],
+            &["--image", "none", "--open-range", "0", "1"],
+        ]
+        .concat(),
+        1,
+        "not_found",
+    );
+}
+
+#[test]
 fn saved_checks_pass_then_catch_each_kind_of_damage() {
     // `core` cube inside a `shell` cube; a wall splits the space beside it.
     let dir = tempfile::tempdir().unwrap();

@@ -98,6 +98,9 @@ Never edit blindly. Follow this loop:
        repeatable): the way must then cross it from one side to the other.
      - With `--box` and no connection, `leaves_box: true` means it is sealed
        only inside the box; a detour outside is possible.
+     - `--image NAME --open-range LO HI` repeats the search in a reference image
+       (values in the range are open) and returns it under `image`, so you can
+       compare an opening's width with the source.
    - **Keep it true**: save what later edits must not break, then re-test all of it
      with one command (exit 3 if anything fails):
      ```sh
