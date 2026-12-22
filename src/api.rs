@@ -39,7 +39,9 @@ use crate::ops::labels::{
 };
 use crate::ops::pipeline::{PipelineStep, run_pipeline};
 use crate::ops::resample::resample_volume;
-use crate::ops::sculpt::{SculptPrim, apply_sculpt_batch, batch_bbox};
+use crate::ops::sculpt::{
+    SculptPrim, VoxelLists, apply_sculpt_batch, apply_voxel_lists, batch_bbox,
+};
 use crate::ops::seam::{BlendSeamParams, SeamPlane, blend_seam_sdf};
 use crate::ops::sharpen::{SharpenParams, sharpen_sdf};
 use crate::ops::smooth::{SmoothParams, smooth_sdf};
@@ -2603,6 +2605,69 @@ pub fn sculpt(
         json!({ "primitives": applied, "label": default_label }),
         format!("sculpt ({applied} primitives) on label {default_label}"),
         json!({ "primitives_applied": applied, "label": default_label }),
+        &opts,
+        started,
+    )
+}
+
+/// Write exact voxel lists as one revision, or refuse the whole edit.
+pub fn sculpt_voxels(
+    ws: &Workspace,
+    branch: &str,
+    selection_name: Option<&str>,
+    explicit_box: Option<VoxelBox>,
+    label_spec: Option<&str>,
+    lists: &VoxelLists,
+    mut opts: EditOptions,
+) -> Result<Value> {
+    let started = Instant::now();
+    let label = ws.resolve_label(label_spec.ok_or_else(|| {
+        MaskctlError::usage("--paint-voxels/--erase-voxels need --label: the label they write")
+    })?)?;
+    if label == 0 {
+        return Err(MaskctlError::usage("--label must not be background"));
+    }
+    let head = ws.resolve_rev(branch, None)?;
+    let man = ws.manifest(head)?;
+    let dims = man.geometry.dimensions;
+    // With no listed voxel inside the volume, any one-voxel box lets the refusals be reported.
+    let bb = lists.bbox(dims).unwrap_or(VoxelBox {
+        min: [0; 3],
+        max: [0; 3],
+    });
+    let active = selection_name
+        .map(|s| load_selection(ws, branch, s))
+        .transpose()?
+        .map(|s| s.to_mask(bb));
+    let old_roi = man.load_roi(&ws.objects_dir(), bb)?;
+    let mut new_roi = old_roi.clone();
+    let already = apply_voxel_lists(
+        &mut new_roi,
+        dims,
+        explicit_box,
+        active.as_deref(),
+        label,
+        &opts.write_policy,
+        lists,
+    )?;
+    if opts.render_only_labels.is_none() && ws.config()?.labels.len() > 1 {
+        opts.render_only_labels = Some(vec![label]);
+    }
+    check_structural_guards(&old_roi, &new_roi, label, man.geometry.spacing, &opts)?;
+    let (next_man, stats) = man.apply_roi(&ws.objects_dir(), &new_roi)?;
+    let (paint, erase) = (lists.paint.len(), lists.erase.len());
+    finalize_edit(
+        ws,
+        branch,
+        head,
+        &man,
+        &next_man,
+        &stats,
+        Some(bb),
+        "sculpt",
+        json!({ "paint_voxels": paint, "erase_voxels": erase, "label": label }),
+        format!("sculpt voxel lists ({paint} painted, {erase} erased) on label {label}"),
+        json!({ "already_as_wanted": already, "label": label }),
         &opts,
         started,
     )

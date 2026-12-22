@@ -79,6 +79,13 @@ and `"action": "paint"|"erase"|"relabel"`. All coordinates and lengths are in
 ]
 ```
 
+To write voxels computed elsewhere, skip JSON: `sculpt -l LABEL
+--paint-voxels P.npy --erase-voxels E.npy` takes integer N×3 `X Y Z` arrays and
+commits one revision. Unlike the batch above it never skips silently: if any
+voxel is outside the volume, `--box`, or `--selection`, holds another label, or
+is in both lists, it writes nothing and exits 3 with `error.refused`
+(`count` and one `example` per reason).
+
 Notes:
 - `capsule`: optional `radii` array (one radius per point) creates tapered
   capsules/cones and overrides `radius`.

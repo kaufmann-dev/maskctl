@@ -146,6 +146,33 @@ pub fn read_npy_intensities(path: &Path) -> Result<([usize; 3], Vec<f32>)> {
     Ok((shape, out))
 }
 
+/// Read an N×3 integer array of voxel coordinates.
+pub fn read_npy_coords(path: &Path) -> Result<Vec<[i64; 3]>> {
+    let npy = read_npy_raw(path)?;
+    let [n, 3] = npy.shape[..] else {
+        return Err(MaskctlError::invalid_format(format!(
+            "expected an N×3 .npy array of voxel coordinates, got shape {:?}",
+            npy.shape
+        )));
+    };
+    if npy.descr[1..].starts_with('f') {
+        return Err(MaskctlError::invalid_format(
+            "voxel coordinates must be an integer .npy array",
+        ));
+    }
+    let v = npy.values()?;
+    let at = |i: usize, a: usize| {
+        if npy.fortran {
+            v[i + n * a]
+        } else {
+            v[3 * i + a]
+        }
+    };
+    Ok((0..n)
+        .map(|i| std::array::from_fn(|a| at(i, a) as i64))
+        .collect())
+}
+
 fn shape3(shape: &[usize]) -> Result<[usize; 3]> {
     <[usize; 3]>::try_from(shape).map_err(|_| {
         MaskctlError::invalid_format(format!(

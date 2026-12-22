@@ -18,7 +18,7 @@ use crate::ops::dejump::{DejumpMode, DejumpParams};
 use crate::ops::destep::DestepParams;
 use crate::ops::harness::{EditOptions, WritePolicy};
 use crate::ops::pipeline::PipelineStep;
-use crate::ops::sculpt::{SculptAction, SculptPrim};
+use crate::ops::sculpt::{SculptAction, SculptPrim, VoxelLists};
 use crate::ops::seam::BlendSeamParams;
 use crate::ops::sharpen::{SharpenMode, SharpenParams};
 use crate::ops::smooth::{SmoothMethod, SmoothParams};
@@ -866,6 +866,13 @@ pub enum Commands {
         /// Single V-groove chisel: X0 Y0 Z0 X1 Y1 Z1 NX NY NZ DEPTH ANGLE_DEG
         #[arg(long, num_args = 11, allow_hyphen_values = true)]
         chisel: Option<Vec<f64>>,
+        /// Exact voxels to set to --label: integer N×3 .npy of voxel X Y Z.
+        /// If any voxel cannot be written, nothing is
+        #[arg(long, value_name = "FILE.npy", conflicts_with_all = ["file", "stdin", "sphere", "bridge", "chisel", "action"])]
+        paint_voxels: Option<PathBuf>,
+        /// Exact voxels to clear (same format and rules; may be combined with --paint-voxels)
+        #[arg(long, value_name = "FILE.npy", conflicts_with_all = ["file", "stdin", "sphere", "bridge", "chisel", "action"])]
+        erase_voxels: Option<PathBuf>,
     },
 
     /// Unified topological cleanup: drop islands, fill cavities, heal thin-wall holes, despeckle, fix pinches
@@ -2104,9 +2111,30 @@ fn dispatch(cli: Cli) -> Result<Value> {
             sphere,
             bridge,
             chisel,
+            paint_voxels,
+            erase_voxels,
         } => {
             let head = ws.resolve_rev(&branch, None)?;
             let man = ws.manifest(head)?;
+            if paint_voxels.is_some() || erase_voxels.is_some() {
+                let read = |p: Option<PathBuf>| {
+                    p.map_or(Ok(Vec::new()), |p| crate::codecs::npy::read_npy_coords(&p))
+                };
+                let lists = VoxelLists {
+                    paint: read(paint_voxels)?,
+                    erase: read(erase_voxels)?,
+                };
+                let opts = edit.to_options(&ws, Some(&man.geometry))?;
+                return api::sculpt_voxels(
+                    &ws,
+                    &branch,
+                    edit.selection.as_deref(),
+                    edit.to_box()?,
+                    edit.label.as_deref(),
+                    &lists,
+                    opts,
+                );
+            }
             let act = match action {
                 SculptActionArg::Paint => SculptAction::Paint,
                 SculptActionArg::Erase => SculptAction::Erase,
@@ -2142,7 +2170,7 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 }]
             } else {
                 return Err(MaskctlError::usage(
-                    "sculpt needs --file, --stdin, --sphere, --bridge, or --chisel",
+                    "sculpt needs --file, --stdin, --sphere, --bridge, --chisel, --paint-voxels, or --erase-voxels",
                 ));
             };
             let opts = edit.to_options(&ws, Some(&man.geometry))?;

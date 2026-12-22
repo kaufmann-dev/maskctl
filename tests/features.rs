@@ -343,3 +343,88 @@ fn saved_checks_pass_then_catch_each_kind_of_damage() {
     ok(&ws, &["check", "rm", "way"]);
     fails(&ws, &["check", "run", "way"], 1, "not_found");
 }
+
+fn write_coords(path: &Path, coords: &[[i32; 3]]) {
+    let mut hdr = format!(
+        "{{'descr': '<i4', 'fortran_order': False, 'shape': ({}, 3), }}",
+        coords.len()
+    );
+    while (10 + hdr.len() + 1) % 64 != 0 {
+        hdr.push(' ');
+    }
+    hdr.push('\n');
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend((hdr.len() as u16).to_le_bytes());
+    out.extend(hdr.as_bytes());
+    out.extend(coords.iter().flatten().flat_map(|v| v.to_le_bytes()));
+    std::fs::write(path, out).unwrap();
+}
+
+#[test]
+fn voxel_lists_write_everything_or_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let ws = workspace(dir.path(), [16, 16, 16], |x, _, _| match x {
+        0..=3 => 1,
+        10..=12 => 2,
+        _ => 0,
+    });
+    let (p, e) = (dir.path().join("p.npy"), dir.path().join("e.npy"));
+    let args = |label: &'static str| {
+        let (p, e) = (
+            p.to_str().unwrap().to_string(),
+            e.to_str().unwrap().to_string(),
+        );
+        [
+            "sculpt",
+            "--paint-voxels",
+            &p,
+            "--erase-voxels",
+            &e,
+            "-l",
+            label,
+        ]
+        .map(String::from)
+    };
+    let run = |args: &[String]| run_json(&ws, &args.iter().map(String::as_str).collect::<Vec<_>>());
+
+    // One voxel per refusal reason, plus valid ones: nothing may be written.
+    write_coords(
+        &p,
+        &[[4, 0, 0], [10, 0, 0], [-1, 0, 0], [16, 0, 0], [5, 5, 5]],
+    );
+    write_coords(&e, &[[0, 0, 0], [5, 5, 5]]);
+    let (code, v) = run(&args("shell"));
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (3, &json!("voxels_refused")),
+        "{v}"
+    );
+    let r = &v["error"]["refused"];
+    assert_eq!(r["outside_volume"]["count"], 2);
+    assert_eq!(
+        r["holds_other_label"],
+        json!({ "count": 1, "example": [10, 0, 0] })
+    );
+    assert_eq!(r["in_both_lists"]["count"], 1);
+    let mut boxed = args("shell").to_vec();
+    boxed.extend(["--box", "0", "0", "0", "3", "3", "3"].map(String::from));
+    assert_eq!(run(&boxed).1["error"]["refused"]["outside_box"]["count"], 4);
+    assert_eq!(ok(&ws, &["status"])["head"], 0);
+
+    // Valid lists: one revision; duplicates and already-correct voxels are not counted twice.
+    write_coords(&p, &[[4, 0, 0], [4, 0, 0], [1, 1, 1]]);
+    write_coords(&e, &[[0, 0, 0]]);
+    let (code, v) = run(&args("shell"));
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(
+        (&v["revision"], &v["added"], &v["removed"]),
+        (&json!(1), &json!(1), &json!(1))
+    );
+    assert_eq!(v["metrics"]["already_as_wanted"], 1);
+
+    // The edit lock still applies.
+    ok(&ws, &["lock", "--protect-label", "shell"]);
+    write_coords(&p, &[[5, 0, 0]]);
+    let (code, _) = run(&args("shell"));
+    assert_eq!(code, 3);
+}

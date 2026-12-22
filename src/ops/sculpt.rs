@@ -1,10 +1,11 @@
 //! Precision geometric sculpting & carving primitives (`sphere`, `box`, `capsule`/`bridge`,
 //! `chisel` V-groove blade, `plane-cut`, `slab`, `flood-fill`, `voxels`).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
@@ -115,6 +116,103 @@ fn default_paint() -> SculptAction {
 }
 fn default_angle() -> f64 {
     45.0
+}
+
+/// Exact voxels to paint and erase, as given by the caller (coordinates not yet validated).
+#[derive(Clone, Debug, Default)]
+pub struct VoxelLists {
+    pub paint: Vec<[i64; 3]>,
+    pub erase: Vec<[i64; 3]>,
+}
+
+impl VoxelLists {
+    /// Tight box around every listed voxel that lies inside the volume.
+    pub fn bbox(&self, dims: [u32; 3]) -> Option<VoxelBox> {
+        self.paint
+            .iter()
+            .chain(&self.erase)
+            .filter_map(|p| in_volume(*p, dims))
+            .map(|p| VoxelBox { min: p, max: p })
+            .reduce(|a, b| a.union(b))
+    }
+}
+
+fn in_volume(p: [i64; 3], dims: [u32; 3]) -> Option<[u32; 3]> {
+    (0..3)
+        .all(|a| (0..i64::from(dims[a])).contains(&p[a]))
+        .then(|| p.map(|v| v as u32))
+}
+
+/// Apply exact voxel lists to `roi`: every voxel is written, or nothing is and the error says why.
+/// Returns how many listed voxels already had the wanted value.
+pub fn apply_voxel_lists(
+    roi: &mut RoiVolume,
+    dims: [u32; 3],
+    allowed_box: Option<VoxelBox>,
+    active: Option<&[bool]>,
+    label: u16,
+    policy: &WritePolicy,
+    lists: &VoxelLists,
+) -> Result<u64> {
+    let sz = roi.size();
+    let old = roi.data.clone();
+    let mut wanted: Vec<Option<u16>> = vec![None; old.len()];
+    let mut refused: BTreeMap<&str, (u64, [i64; 3])> = BTreeMap::new();
+    let mut already = 0u64;
+    for (coords, value) in [(&lists.paint, label), (&lists.erase, 0)] {
+        for &p in coords {
+            let reason = match in_volume(p, dims) {
+                None => "outside_volume",
+                Some(v) if allowed_box.is_some_and(|b| !b.contains(v)) => "outside_box",
+                Some(v) => {
+                    let l: [usize; 3] = std::array::from_fn(|a| (v[a] - roi.bbox.min[a]) as usize);
+                    let i = l[0] + sz[0] * (l[1] + sz[1] * l[2]);
+                    let may_write = old[i] == 0
+                        || old[i] == label
+                        || match policy {
+                            WritePolicy::TargetOnly => false,
+                            WritePolicy::OverwriteLabels(ls) => ls.contains(&old[i]),
+                            WritePolicy::OverwriteAll => true,
+                        };
+                    if active.is_some_and(|m| !m[i]) {
+                        "outside_selection"
+                    } else if wanted[i].is_some_and(|w| w != value) {
+                        "in_both_lists"
+                    } else if !may_write {
+                        "holds_other_label"
+                    } else {
+                        if wanted[i].is_none() && old[i] == value {
+                            already += 1;
+                        }
+                        wanted[i] = Some(value);
+                        roi.data[i] = value;
+                        continue;
+                    }
+                }
+            };
+            refused.entry(reason).or_insert((0, p)).0 += 1;
+        }
+    }
+    if refused.is_empty() {
+        return Ok(already);
+    }
+    let total: u64 = refused.values().map(|r| r.0).sum();
+    let why: Vec<String> = refused
+        .iter()
+        .map(|(k, r)| format!("{} {k}", r.0))
+        .collect();
+    let refused: serde_json::Map<String, Value> = refused
+        .into_iter()
+        .map(|(k, (n, p))| (k.to_string(), json!({ "count": n, "example": p })))
+        .collect();
+    Err(MaskctlError::rejected(
+        "voxels_refused",
+        format!(
+            "{total} listed voxels cannot be written ({}); nothing modified",
+            why.join(", ")
+        ),
+        json!({ "refused": refused }),
+    ))
 }
 
 /// Compute tight bounding box covering all primitives in a sculpt batch (clamped to `dims`).
