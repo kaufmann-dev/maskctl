@@ -16,6 +16,7 @@ use crate::lock::verify_lock;
 use crate::math::edt::{edt_3d_sq, sdf_3d};
 use crate::math::sdf::estimate_thickness_3d;
 use crate::math::simple::keep_topology;
+use crate::parallel::claim::{load_claim, verify_claim};
 use crate::render::camera::{direction_from_angles, fit_half_height, look_at};
 use crate::render::compose::{
     LegendEntry, RenderSidecar, Tile3D, compose_3d_sheet, compose_slice_sheet, save_with_sidecar,
@@ -25,7 +26,6 @@ use crate::render::slice::{SliceRenderOptions, render_slice_tile};
 use crate::selection::{SelectOp, Selection, label_bbox, load_selection};
 use crate::store::manifest::{ChangeStats, RevisionManifest, RoiVolume};
 use crate::store::workspace::{PreviewRecord, Workspace};
-use crate::swarm::claim::{load_claim, verify_claim};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WritePolicy {

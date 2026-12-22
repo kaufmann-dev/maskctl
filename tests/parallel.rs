@@ -4,11 +4,11 @@ use std::thread;
 
 use maskctl::codecs::{DecodedVolume, StorageDtype, VolumeFormat, VoxelBuffer};
 use maskctl::geometry::{VolumeGeometry, VoxelBox};
-use maskctl::store::{RoiVolume, Workspace};
-use maskctl::swarm::{
-    MergeStrategy, apply_patch, create_branch, export_patch, merge_branch, set_claim, swarm_status,
-    verify_claim,
+use maskctl::parallel::{
+    MergeStrategy, apply_patch, create_branch, export_patch, merge_branch, set_claim, verify_claim,
+    workspace_status,
 };
+use maskctl::store::{RoiVolume, Workspace};
 use serde_json::json;
 
 fn make_workspace(dir: &std::path::Path) -> Workspace {
@@ -46,7 +46,7 @@ fn make_workspace(dir: &std::path::Path) -> Workspace {
 }
 
 #[test]
-fn swarm_claims_parallel_branches_and_3way_merge() {
+fn claims_parallel_branches_and_3way_merge() {
     let dir = tempfile::tempdir().unwrap();
     let ws = Arc::new(make_workspace(dir.path()));
 
@@ -159,7 +159,7 @@ fn swarm_claims_parallel_branches_and_3way_merge() {
         assert_eq!(err.code(), "claim_violation");
     }
 
-    let st = swarm_status(&ws, "main").unwrap();
+    let st = workspace_status(&ws, "main").unwrap();
     assert_eq!(st.branches.len(), 3);
     assert!(st.dirty_chunk_overlaps.is_empty());
 

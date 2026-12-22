@@ -1,4 +1,4 @@
-//! Exact O(changed-chunks) voxel-level 3-way merge for `/swarm` branches.
+//! Exact O(changed-chunks) voxel-level 3-way merge of parallel branches.
 
 use std::collections::BTreeMap;
 

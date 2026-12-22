@@ -1,4 +1,4 @@
-# maskctl Operating Guide for LLM Agents & `/swarm`
+# maskctl Operating Guide for LLM Agents
 
 You inspect and edit binary and multi-label 3D volumes (`.nii`, `.nii.gz`, `.nrrd`, `.mha`) via a content-addressed `32³` chunked workspace (`.maskwork/`). Every command supports `--json` (always pass it and check `ok`) and `--fields a,b.c` to keep output compact.
 
@@ -29,7 +29,7 @@ You inspect and edit binary and multi-label 3D volumes (`.nii`, `.nii.gz`, `.nrr
      ```
    - Say why with `-m "..."` on any command that commits (or on its `--preview`); `maskctl log --json` shows it as `message`.
 7. **Default Safety**: Editing label `L` ONLY modifies transitions between `0` (background) and `L` unless `--overwrite-labels` or `--overwrite-all` is passed. Set `maskctl lock --max-deviation-mm 2.0 --protect-label core` to guard everything else. Add `--keep-topology` to any reshaping command so it cannot open or close a hole, split a piece, or join two (`held_back` counts the skipped voxels; openings can still get narrower).
-8. **Export**: `maskctl export part.npy --box X0 Y0 Z0 X1 Y1 Z1 --json` writes a raw array indexed `[x, y, z]` for scripts (`origin_voxel` in the output is its offset). `maskctl import part.npy --box X0 Y0 Z0 X1 Y1 Z1 -m "why" --json` commits the edited array as one revision with all its labels, or refuses it as a whole (`--labels L,...` names the only labels it may change; `--keep-topology` refuses opened or closed holes). To test it first: `maskctl branch create try`, import with `-b try`, run `check run -b try` and `diff HEAD_BEFORE HEAD_TRY --spots`, then `maskctl merge try`. `maskctl export edited.nii.gz --json` writes the deliverable (atomic write + read-back verification, preserving affine and Caret XML label table). Extract surface meshes afterwards with `medsurface labelmap extract edited.nii.gz -o edited.stl`.
+8. **Export**: `maskctl export part.npy --box X0 Y0 Z0 X1 Y1 Z1 --json` writes a raw array indexed `[x, y, z]` for scripts (`origin_voxel` in the output is its offset). `maskctl import part.npy --box X0 Y0 Z0 X1 Y1 Z1 -m "why" --json` commits the edited array as one revision with all its labels, or refuses it as a whole (`--labels L,...` names the only labels it may change; `--keep-topology` refuses opened or closed holes). To test it first: `maskctl branch create try`, import with `-b try`, run `check run -b try` and `diff HEAD_BEFORE HEAD_TRY --spots`, then `maskctl merge try`. `maskctl export edited.nii.gz --json` writes the deliverable (atomic write + read-back verification, preserving affine and Caret XML label table).
 
 ## Recipes for Common Requests
 
@@ -131,7 +131,7 @@ maskctl pipeline -s core --verify --json --steps '[
 
 ### 6. Custom ad-hoc Python/NumPy transforms (`exec`)
 
-When a task needs bespoke math not covered by built-in operators, run Python directly inside `maskctl`'s transactional ROI sandbox (enforces claims, edit lock, label protection, `--preview`, `--verify`, undo, and 3-way swarm merges!):
+When a task needs bespoke math not covered by built-in operators, run Python directly inside `maskctl`'s transactional ROI sandbox (enforces claims, edit lock, label protection, `--preview`, `--verify`, undo, and 3-way merges):
 
 ```sh
 maskctl exec -s plate --pad 8 --with-sdf --preview --json -- python3 -c '
@@ -150,9 +150,9 @@ Environment variables provided to the script:
 - `MASKCTL_SDF_IN` / `MASKCTL_SDF_OUT` (with `--with-sdf`): C-order `float32` SDF in mm
 - `MASKCTL_IMAGE_IN` / `MASKCTL_IMAGE_COVERED` (with `--image NAME`): C-order `float32` image values (`NaN` = no data) and `uint8` coverage
 
-## Antigravity `/swarm` Playbooks
+## Parallel Work Playbooks
 
-### Mode A: Shared Workspace (`workspace: "inherit"` or shared `MASKCTL_WORKSPACE`)
+### Mode A: One Shared Workspace (same directory or `MASKCTL_WORKSPACE`)
 
 1. **Coordinator** initializes, sets non-overlapping claims, and forks one branch per worker:
    ```sh
@@ -179,9 +179,9 @@ Environment variables provided to the script:
    ```
    If two workers touched the same voxels, `merge` exits `3` (`merge_conflict`), saves selection `merge.conflicts`, and lets the coordinator inspect (`maskctl slice --ortho -s merge.conflicts`) or resolve with `--strategy theirs|ours|union|label-priority`.
 
-### Mode B: Isolated Clones (`workspace: "share"` / `"branch"`)
+### Mode B: Separate Copies of the Workspace
 
-When each swarm worker has its own directory copy:
+When each worker has its own copy of the directory:
 - Worker exports a compact sparse delta patch: `maskctl patch export -o core.maskpatch --json`
 - Coordinator applies each worker's patch onto `main` with full 3-way conflict detection: `maskctl patch apply core.maskpatch --json`
 

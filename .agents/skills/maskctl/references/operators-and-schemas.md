@@ -30,8 +30,8 @@ Exact `--sweep` parameter names, JSON schemas (`sculpt`, `pipeline`, `warp`,
 | `jumps`     | Surface-normal-aware `>1`-voxel jump magnitude heatmap                       |
 | `thickness` | Local wall thickness heatmap (mm)                                            |
 | `leak`      | Thin/leaking boundary diagnostic overlay                                     |
-| `claims`    | Active `/swarm` claim boxes/labels overlay                                   |
-| `branches`  | Dirty chunks per `/swarm` branch overlay                                     |
+| `claims`    | Active claim boxes/labels overlay                                            |
+| `branches`  | Dirty chunks per branch overlay                                              |
 
 Views: `--view overview` (6 axis views, 3×2), `--view orbit` (3×3 orbit
 around target), `--view view` (single camera with `--azimuth`/`--elevation` or
@@ -57,7 +57,7 @@ to write `report.json` and `report.md`). Pass a `KIND` to save selections
 | `openings`                    | Holes, channels and corner-only gaps up to `--max-radius-mm R`, narrowest first; `--image NAME` adds source values; dents are not listed |
 | `unwalled`                    | Two materials of `--image NAME`, given as `--range-a LO HI` and `--range-b LO HI`, that touch with no label between them, largest first  |
 | `contacts`                    | Pairs of distinct labels touching each other                                                                                             |
-| `symmetry`                    | Estimates whole-volume bilateral mid-sagittal plane (`plane.origin_voxel`, `normal_voxel`)                                               |
+| `symmetry`                    | Estimates whole-volume left-right symmetry plane (`plane.origin_voxel`, `normal_voxel`)                                                  |
 | `asymmetry`                   | Regions with largest bilateral asymmetry relative to the symmetry plane                                                                  |
 
 Each `openings` item reports `radius_vox` as `path` does, `corner_only`, and with

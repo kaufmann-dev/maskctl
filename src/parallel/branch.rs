@@ -1,4 +1,4 @@
-//! Lightweight worker branches and live swarm overlap status.
+//! Lightweight worker branches and their live overlap status.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -7,8 +7,8 @@ use serde::Serialize;
 
 use crate::error::{MaskctlError, Result};
 use crate::geometry::now_iso;
+use crate::parallel::claim::{Claim, list_claims};
 use crate::store::workspace::{BranchRef, DEFAULT_BRANCH, Workspace, check_ref_name};
-use crate::swarm::claim::{Claim, list_claims};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct BranchSummary {
@@ -30,7 +30,7 @@ pub struct BranchOverlap {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct SwarmStatus {
+pub struct WorkspaceStatus {
     pub active_branch: String,
     pub head: u64,
     pub lock_active: bool,
@@ -143,7 +143,7 @@ pub fn list_branches(ws: &Workspace) -> Result<Vec<BranchSummary>> {
     Ok(out)
 }
 
-pub fn swarm_status(ws: &Workspace, active_branch: &str) -> Result<SwarmStatus> {
+pub fn workspace_status(ws: &Workspace, active_branch: &str) -> Result<WorkspaceStatus> {
     let bref = ws.branch_ref(active_branch)?;
     let cfg = ws.config()?;
     let branches = list_branches(ws)?;
@@ -180,7 +180,7 @@ pub fn swarm_status(ws: &Workspace, active_branch: &str) -> Result<SwarmStatus> 
         }
     }
 
-    Ok(SwarmStatus {
+    Ok(WorkspaceStatus {
         active_branch: active_branch.to_string(),
         head: bref.head,
         lock_active: cfg.lock.is_some(),

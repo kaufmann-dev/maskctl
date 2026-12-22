@@ -1,4 +1,4 @@
-//! Bilateral mid-sagittal symmetry plane estimation and asymmetry scan.
+//! Left-right symmetry plane estimation and asymmetry scan.
 
 use glam::DVec3;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ pub struct SymmetryPlane {
     pub symmetry_dice: f64,
 }
 
-/// Estimate the bilateral mid-sagittal symmetry plane via coarse-to-fine reflection Dice optimization.
+/// Estimate the left-right symmetry plane via coarse-to-fine reflection Dice optimization.
 pub fn estimate_symmetry_plane(
     ws: &Workspace,
     manifest: &RevisionManifest,
@@ -199,7 +199,7 @@ pub fn estimate_symmetry_plane(
     })
 }
 
-/// Scan asymmetric foreground voxels within `roi_box` relative to the mid-sagittal symmetry plane.
+/// Scan asymmetric foreground voxels within `roi_box` relative to the left-right symmetry plane.
 pub fn scan_asymmetry(
     ws: &Workspace,
     branch: &str,

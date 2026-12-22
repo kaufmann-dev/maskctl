@@ -56,6 +56,10 @@ use crate::ops::straighten::{
     StraightenParams, WarpHandle, fit_plane_pca, mirror_sdf_plane, plane_from_3_points,
     straighten_sdf, warp_sdf_rbf,
 };
+use crate::parallel::{
+    MergeStrategy, apply_patch, create_branch, delete_branch, export_patch, list_branches,
+    list_claims, merge_branch, release_claim, set_claim, workspace_status,
+};
 use crate::render::camera::{
     Camera, FreeCamera, direction_from_angles, fit_half_height, look_at, orbit_cameras,
     overview_cameras,
@@ -75,10 +79,6 @@ use crate::selection::{
 };
 use crate::store::manifest::RevisionManifest;
 use crate::store::workspace::{Workspace, default_label_color};
-use crate::swarm::{
-    MergeStrategy, apply_patch, create_branch, delete_branch, export_patch, list_branches,
-    list_claims, merge_branch, release_claim, set_claim, swarm_status,
-};
 
 // --------------------------------------------------------------------------- Workspace / History
 
@@ -178,7 +178,7 @@ pub fn info(ws: &Workspace, branch: &str, rev: Option<u64>) -> Result<Value> {
 }
 
 pub fn status(ws: &Workspace, branch: &str) -> Result<Value> {
-    Ok(serde_json::to_value(swarm_status(ws, branch)?)?)
+    Ok(serde_json::to_value(workspace_status(ws, branch)?)?)
 }
 
 pub fn log(ws: &Workspace, branch: &str, all: bool) -> Result<Value> {
@@ -421,7 +421,7 @@ fn export_npy(
     }))
 }
 
-// --------------------------------------------------------------------------- Swarm
+// --------------------------------------------------------------------------- Parallel work
 
 pub fn branch_create(
     ws: &Workspace,

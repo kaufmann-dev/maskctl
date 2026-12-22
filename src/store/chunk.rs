@@ -359,7 +359,7 @@ pub fn object_path(objects_dir: &Path, hash: &[u8; 32]) -> PathBuf {
 }
 
 /// Atomically persist an encoded chunk into `.maskwork/objects/<hh>/<hash>.chk`.
-/// Lock-free and idempotent across concurrent swarm workers.
+/// Lock-free and idempotent across concurrent workers.
 pub fn write_object(objects_dir: &Path, data: &ChunkData) -> Result<[u8; 32]> {
     let (encoded, hash) = data.encode()?;
     let dst = object_path(objects_dir, &hash);

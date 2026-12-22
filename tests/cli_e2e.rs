@@ -7,7 +7,7 @@ use maskctl::codecs::{ExportDtype, VoxelBuffer, save_volume};
 use maskctl::geometry::VolumeGeometry;
 
 #[test]
-fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
+fn full_cli_workflow_sweep_commit_preview_branches_and_fields() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("phantom.nii.gz");
     let ws = dir.path().join(".maskwork");
@@ -100,7 +100,7 @@ fn full_cli_workflow_sweep_commit_preview_swarm_and_fields() {
     assert_eq!(cp["revision"], 1);
     assert!(std::path::Path::new(cp["verify_image"].as_str().unwrap()).is_file());
 
-    // 4. Swarm branches + claims + merge
+    // 4. Parallel branches + claims + merge
     let (code, _) = run_json(
         &ws,
         &[

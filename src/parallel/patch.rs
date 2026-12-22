@@ -1,4 +1,4 @@
-//! Portable LZ4 sparse delta `.maskpatch` files for isolated Antigravity `/swarm` workspaces.
+//! Portable LZ4 sparse delta `.maskpatch` files for separate copies of a workspace.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -10,10 +10,10 @@ use serde_json::json;
 
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
+use crate::parallel::merge::MergeStrategy;
 use crate::store::chunk::{CHUNK_SIZE, CHUNK_VOXELS, ChunkData, hash_to_hex, write_object};
 use crate::store::manifest::{ChangeStats, ManifestChunk, RevisionManifest};
 use crate::store::workspace::Workspace;
-use crate::swarm::merge::MergeStrategy;
 
 const PATCH_MAGIC: &[u8; 4] = b"MKP1";
 

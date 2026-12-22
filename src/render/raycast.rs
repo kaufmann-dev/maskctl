@@ -12,6 +12,7 @@ use crate::error::Result;
 use crate::geometry::VoxelBox;
 use crate::math::edt::sdf_3d;
 use crate::math::sdf::estimate_thickness_3d;
+use crate::parallel::claim::{Claim, list_claims};
 use crate::render::camera::Camera;
 use crate::render::font::RgbaImage;
 use crate::render::surface::Surface;
@@ -19,7 +20,6 @@ use crate::selection::Selection;
 use crate::store::chunk::{CHUNK_SIZE, ChunkData, local_index};
 use crate::store::manifest::{ManifestChunk, RevisionManifest};
 use crate::store::workspace::{Workspace, default_label_color};
-use crate::swarm::claim::{Claim, list_claims};
 
 pub const BG_RGB: [u8; 3] = [30, 34, 42];
 const CLAY_RGB: [f32; 3] = [0.85, 0.82, 0.77];

@@ -1,4 +1,4 @@
-//! `maskctl`: headless, swarm-capable volumetric inspection and editing library.
+//! `maskctl`: headless volumetric inspection and editing library with parallel branches.
 
 pub mod analyze;
 pub mod api;
@@ -12,7 +12,7 @@ pub mod landmarks;
 pub mod lock;
 pub mod math;
 pub mod ops;
+pub mod parallel;
 pub mod render;
 pub mod selection;
 pub mod store;
-pub mod swarm;

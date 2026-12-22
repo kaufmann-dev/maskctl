@@ -1,6 +1,6 @@
 ---
 name: maskctl
-description: Use the maskctl CLI to inspect, diagnose, and surgically edit binary and multi-label 3D volumes (.nii, .nii.gz, .nrrd, .mha) headlessly via pure-CPU 3D raycasts, annotated 2D slice filmstrips, parameter sweeps, continuous SDF operators, custom Python/NumPy ROI scripts, and parallel /swarm branches, claims, merges, and patches. Use when the user asks to inspect, clean, destep, dejump, blend fusion seams, heal thin-wall holes, sharpen ridges, straighten thin walls, sculpt, relabel, or swarm-edit 3D labelmaps with maskctl.
+description: Use the maskctl CLI to inspect, diagnose, and surgically edit binary and multi-label 3D volumes (.nii, .nii.gz, .nrrd, .mha) headlessly via pure-CPU 3D raycasts, annotated 2D slice filmstrips, parameter sweeps, continuous SDF operators, custom Python/NumPy ROI scripts, and parallel branches, claims, merges, and patches. Use when the user asks to inspect, clean, destep, dejump, blend fusion seams, heal thin-wall holes, sharpen ridges, straighten thin walls, sculpt, relabel, or edit 3D labelmaps in parallel with maskctl.
 ---
 
 # maskctl
@@ -238,11 +238,11 @@ Never edit blindly. Follow this loop:
   `delta_mm` **erodes** (SDF is negative inside foreground).
 - **`resample` breaks 3-way merges**: Changing grid dimensions makes branches
   unmergeable (`grid_mismatch`, exit `3`). Run `resample` on `main` before
-  branching for `/swarm`, or after all merges finish.
+  branching for parallel work, or after all merges finish.
 
-## Multi-Agent `/swarm` Playbooks
+## Parallel Work Playbooks
 
-### Mode A: Shared Workspace (`workspace: "inherit"` or shared `MASKCTL_WORKSPACE`)
+### Mode A: One Shared Workspace (same directory or `MASKCTL_WORKSPACE`)
 
 1. **Coordinator** initializes, creates disjoint spatial/label claims, forks
    one branch per worker, and visually verifies the partition:
@@ -276,7 +276,7 @@ Never edit blindly. Follow this loop:
    selection (`maskctl slice --ortho -s merge.conflicts --grid --json`) and
    resolve with `--strategy theirs|ours|union|label-priority`.
 
-### Mode B: Isolated Clones (`workspace: "share"` / `"branch"`)
+### Mode B: Separate Copies of the Workspace
 
 - Worker exports its sparse LZ4 delta:
   `maskctl patch export -o core.maskpatch --json`

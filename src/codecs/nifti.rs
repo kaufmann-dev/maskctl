@@ -601,7 +601,7 @@ pub fn write_nifti(
         }
         let mut buf = Vec::with_capacity(esize);
         buf.extend_from_slice(&(esize as i32).to_le_bytes());
-        buf.extend_from_slice(&0i32.to_le_bytes()); // ecode = 0 (matches medsurface)
+        buf.extend_from_slice(&0i32.to_le_bytes()); // ecode = 0: no registered extension type
         buf.extend_from_slice(&payload);
         buf.resize(esize, 0);
         buf

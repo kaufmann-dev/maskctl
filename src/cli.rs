@@ -1,4 +1,4 @@
-//! `clap` command-line front end with `--json`, `--fields`, swarm `-b`/`MASKCTL_BRANCH`,
+//! `clap` command-line front end with `--json`, `--fields`, `-b`/`MASKCTL_BRANCH`,
 //! universal `--preview`/`--sweep`/`--verify`, and deterministic exit codes (`0/1/2/3`).
 
 use std::io::{self, Read, Write};
@@ -23,24 +23,24 @@ use crate::ops::seam::BlendSeamParams;
 use crate::ops::sharpen::{SharpenMode, SharpenParams};
 use crate::ops::smooth::{SmoothMethod, SmoothParams};
 use crate::ops::straighten::{StraightenMode, StraightenParams, WarpHandle};
+use crate::parallel::MergeStrategy;
 use crate::render::camera::FreeCamera;
 use crate::render::raycast::RenderMode;
 use crate::selection::{IntensityFilter, SelectMode, SelectOp, SelectStep};
 use crate::store::workspace::{DEFAULT_WORKSPACE_DIR, Workspace};
-use crate::swarm::MergeStrategy;
 
 #[derive(Parser)]
 #[command(
     name = "maskctl",
     version,
-    about = "Headless, swarm-capable CLI for LLM-driven inspection and volumetric editing of 3D labelmaps"
+    about = "Headless CLI for LLM-driven inspection and volumetric editing of 3D labelmaps, with parallel branches"
 )]
 pub struct Cli {
     /// Workspace directory (default: .maskwork)
     #[arg(short = 'w', long, env = "MASKCTL_WORKSPACE", default_value = DEFAULT_WORKSPACE_DIR, global = true)]
     pub workspace: PathBuf,
 
-    /// Branch name for swarm isolation (default: refs/HEAD, initially main)
+    /// Branch to work on (default: refs/HEAD, initially main)
     #[arg(short = 'b', long, env = "MASKCTL_BRANCH", global = true)]
     pub branch: Option<String>,
 
@@ -336,7 +336,7 @@ pub enum Commands {
         rev: Option<u64>,
     },
 
-    /// Swarm-aware workspace status: branch, HEAD, lock, active claims, and dirty-chunk overlaps
+    /// Workspace status: branch, HEAD, lock, active claims, and dirty-chunk overlaps
     Status,
 
     /// Revision history on the current branch (or --all revisions across all branches)
@@ -411,13 +411,13 @@ pub enum Commands {
         strip_metadata: bool,
     },
 
-    /// Manage worker branches for parallel /swarm editing
+    /// Manage branches for parallel editing
     Branch {
         #[command(subcommand)]
         action: BranchCmd,
     },
 
-    /// Manage spatial and label claims (leases) for non-overlapping /swarm workers
+    /// Manage spatial and label claims (leases) so that parallel workers do not overlap
     Claim {
         #[command(subcommand)]
         action: ClaimCmd,
@@ -436,7 +436,7 @@ pub enum Commands {
         dry_run: bool,
     },
 
-    /// Export or apply portable LZ4 sparse delta `.maskpatch` files across isolated swarm workspaces
+    /// Export or apply portable LZ4 sparse delta `.maskpatch` files between separate copies of a workspace
     Patch {
         #[command(subcommand)]
         action: PatchCmd,
@@ -680,7 +680,7 @@ pub enum Commands {
         dilate: u32,
         #[arg(long, default_value_t = 0)]
         erode: u32,
-        /// Store in shared selections (visible to all swarm branches)
+        /// Store in shared selections (visible to all branches)
         #[arg(long)]
         shared: bool,
     },
@@ -958,7 +958,7 @@ pub enum Commands {
         /// Plane through 3 anchor points: X1 Y1 Z1 X2 Y2 Z2 X3 Y3 Z3
         #[arg(long, num_args = 9, allow_hyphen_values = true)]
         plane_points: Option<Vec<f64>>,
-        /// Align to the whole-volume bilateral mid-sagittal symmetry plane
+        /// Align to the whole-volume left-right symmetry plane
         #[arg(long)]
         symmetry_plane: bool,
         /// Parallel visual sweep, e.g. `--sweep strength=0.6,0.85,1.0`

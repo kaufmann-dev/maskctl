@@ -1,4 +1,4 @@
-//! Spatial and label leases (`claims`) for non-overlapping multi-agent `/swarm` edits.
+//! Spatial and label leases (`claims`) that keep parallel edits from overlapping.
 
 use std::fs;
 use std::path::PathBuf;
