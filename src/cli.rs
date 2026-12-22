@@ -362,6 +362,29 @@ pub enum Commands {
         label: Option<String>,
     },
 
+    /// Save the labels in a file as one revision (counterpart of `export`), or refuse the whole file
+    ///
+    /// Refused if the shape or affine does not match, a label is unknown, the lock or a claim is
+    /// violated, or labels outside --labels change.
+    Import {
+        /// .npy integer array indexed [x, y, z], or .nii, .nii.gz, .nrrd, .mha on the workspace grid
+        file: PathBuf,
+        #[command(flatten)]
+        note: MessageArg,
+        /// Replace only this voxel box; an .npy file must have exactly its shape
+        #[arg(long, num_args = 6, value_names = ["X0", "Y0", "Z0", "X1", "Y1", "Z1"])]
+        r#box: Option<Vec<u32>>,
+        /// Refuse the file if it changes any label but these
+        #[arg(short = 'l', long)]
+        labels: Option<String>,
+        /// Save as a preview candidate instead of committing
+        #[arg(long)]
+        preview: bool,
+        /// Refuse the file if it would open or close a hole, split a piece, or join two
+        #[arg(long)]
+        keep_topology: bool,
+    },
+
     /// Atomically export a revision to .nii, .nii.gz (with Caret XML), .nrrd, or .mha
     Export {
         /// .nii, .nii.gz, .nrrd, .mha, or .npy (array indexed [x, y, z], no affine)
@@ -1080,6 +1103,7 @@ impl Commands {
             | Self::Pipeline { edit, .. }
             | Self::Exec { edit, .. } => &edit.note,
             Self::CommitPreview { note, .. }
+            | Self::Import { note, .. }
             | Self::Merge { note, .. }
             | Self::Resample { note, .. }
             | Self::Patch {
@@ -1477,6 +1501,22 @@ fn dispatch(cli: Cli) -> Result<Value> {
             rev_b,
             label,
         } => api::diff(&ws, rev_a, rev_b, label.as_deref()),
+        Commands::Import {
+            file,
+            note: _,
+            r#box,
+            labels,
+            preview,
+            keep_topology,
+        } => {
+            let opts = EditOptions {
+                preview,
+                keep_topology,
+                ..EditOptions::default()
+            };
+            let bbox = parse_box(r#box.as_deref())?;
+            api::import(&ws, &branch, &file, bbox, labels.as_deref(), &opts)
+        }
         Commands::Export {
             output,
             rev,

@@ -166,6 +166,10 @@ Never edit blindly. Follow this loop:
      The exported volume is ready for downstream surface extraction or analysis.
      For your own scripts, `maskctl export part.npy --box X0 Y0 Z0 X1 Y1 Z1`
      writes a raw array indexed `[x, y, z]`; `origin_voxel` is its offset.
+     `maskctl import part.npy --box X0 Y0 Z0 X1 Y1 Z1 -m "why" --json` commits
+     the edited array as one revision, or refuses it as a whole. Do that on a
+     test branch first (`branch create try`, then `-b try`), so `check run`,
+     `diff`, and `render --compare` can judge it before `merge try`.
 
 ## Operator Selection Guide
 
@@ -184,6 +188,7 @@ Never edit blindly. Follow this loop:
 | Smooth RBF warp or bilateral mirroring    | `warp -s SEL --stdin` (handles) or `warp -s SEL --mirror-symmetry --copy-side pos\|neg`                           |
 | Chain SDF ops with single quantization    | `pipeline -s SEL --steps '[...]'`                                                                                 |
 | Custom Python/NumPy math on padded ROI    | `exec -s SEL --pad 8 --with-sdf --preview -- python3 -c '...'`                                                    |
+| Commit an array edited elsewhere          | `import FILE.npy --box X0 Y0 Z0 X1 Y1 Z1` (or a whole `.nii.gz`/`.nrrd`/`.mha`), `--labels L,...`, `--preview`    |
 | Manage labels or split fused structures   | `labels list\|create\|rename\|merge\|delete\|relabel\|separate`                                                   |
 | Supersample / change isotropic voxel grid | `resample --spacing-mm 0.2` (`--preview` checks resulting dimensions/voxels first)                                |
 | Place named landmarks & export            | `landmark set NAME --at X Y Z`, `landmark measure`, `landmark export out.mrk.json`                                |

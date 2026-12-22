@@ -96,6 +96,11 @@ voxel is outside the volume, `--box`, or `--selection`, holds another label, or
 is in both lists, it writes nothing and exits 3 with `error.refused`
 (`count` and one `example` per reason).
 
+To commit a whole edited array with any number of labels, use `import FILE
+[--box ...] [--labels L,...]`. An `.npy` file must have exactly the shape of
+`--box` (or of the volume); `.nii`, `.nii.gz`, `.nrrd`, and `.mha` files must
+lie on the workspace grid. It writes everything or nothing.
+
 Notes:
 - `capsule`: optional `radii` array (one radius per point) creates tapered
   capsules/cones and overrides `radius`.
@@ -181,4 +186,6 @@ Write either `MASKCTL_ROI_OUT` or `MASKCTL_SDF_OUT` (if both exist,
 | `merge_conflict` / `patch_conflict`                              |  `3` | Inspect auto-saved `merge.conflicts` with `slice --ortho -s merge.conflicts`, then re-run with `--strategy theirs\|ours\|union\|label-priority`. |
 | `grid_mismatch`                                                  |  `3` | Cannot merge or patch across different grid dimensions (e.g., after `resample`). Resample on `main` only.                                        |
 | `volume_too_large`                                               |  `3` | `resample` exceeded the 1.2B-voxel safety cap; choose a larger `--spacing-mm`.                                                                   |
+| `shape_mismatch` / `affine_mismatch` (`import`)                  |  `3` | The file is not on the workspace grid. Pass the `--box` it was exported with, or resample it.                                                    |
+| `unknown_labels` / `other_labels_changed`                        |  `3` | `import`: create the missing labels with `labels create`, or correct the file or `--labels`.                                                     |
 | `exec_failed` / `shape_mismatch` / `no_output`                   |  `3` | Child script failed, wrote wrong `(nx, ny, nz)` shape, or wrote neither `MASKCTL_ROI_OUT` nor `MASKCTL_SDF_OUT`.                                 |

@@ -34,9 +34,10 @@ use crate::ops::dejump::{DejumpParams, dejump_mask};
 use crate::ops::destep::{DestepParams, destep_sdf};
 use crate::ops::exec::run_exec;
 use crate::ops::harness::{
-    EditOptions, commit_preview, finalize_edit, hold_topology, parse_sweep_spec,
+    EditOptions, commit_preview, finalize_edit, parse_sweep_spec, refuse_topology_change,
     resolve_edit_scope, run_parameter_sweep, settle_binary_edit, settle_edit,
 };
+use crate::ops::import::import_labels;
 use crate::ops::labels::{
     create_label, merge_or_delete_label, relabel_selection, rename_label, separate_label,
 };
@@ -2697,17 +2698,7 @@ pub fn sculpt_voxels(
         lists,
     )?;
     if opts.keep_topology {
-        let held = hold_topology(ws, &man, &old_roi, &mut new_roi.clone())?;
-        if let Some(example) = held.first() {
-            return Err(MaskctlError::rejected(
-                "topology_changed",
-                format!(
-                    "{} listed voxels would open or close a hole, split a piece, or join two (e.g. {example:?}); nothing modified",
-                    held.len()
-                ),
-                json!({ "held_back": held.len(), "example": example }),
-            ));
-        }
+        refuse_topology_change(ws, &man, &old_roi, &new_roi, "listed voxels")?;
     }
     if opts.render_only_labels.is_none() && ws.config()?.labels.len() > 1 {
         opts.render_only_labels = Some(vec![label]);
@@ -2729,6 +2720,19 @@ pub fn sculpt_voxels(
         &opts,
         started,
     )
+}
+
+/// Commit the labels in a file as one revision, or refuse it as a whole.
+pub fn import(
+    ws: &Workspace,
+    branch: &str,
+    file: &Path,
+    bbox: Option<VoxelBox>,
+    labels: Option<&str>,
+    opts: &EditOptions,
+) -> Result<Value> {
+    let only = labels.map(|s| ws.resolve_label_list(s)).transpose()?;
+    import_labels(ws, branch, file, bbox, only.as_deref(), opts)
 }
 
 #[allow(clippy::too_many_arguments)]

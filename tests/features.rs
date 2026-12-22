@@ -6,13 +6,23 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use common::run_json;
+use maskctl::codecs::npy::write_npy_u8;
 use maskctl::codecs::{ExportDtype, VoxelBuffer, save_volume};
 use maskctl::geometry::VolumeGeometry;
 use serde_json::{Value, json};
 
 /// Create a workspace of `dims` at 0.5 mm; labels are 1 `shell` and 2 `core`.
 fn workspace(dir: &Path, dims: [u32; 3], label: impl Fn(u32, u32, u32) -> u8) -> PathBuf {
-    let geom = VolumeGeometry::from_origin_spacing(dims, [0.0; 3], [0.5; 3]).unwrap();
+    workspace_at(dir, dims, [0.5; 3], label)
+}
+
+fn workspace_at(
+    dir: &Path,
+    dims: [u32; 3],
+    spacing: [f64; 3],
+    label: impl Fn(u32, u32, u32) -> u8,
+) -> PathBuf {
+    let geom = VolumeGeometry::from_origin_spacing(dims, [0.0; 3], spacing).unwrap();
     let mut data = Vec::new();
     for z in 0..dims[2] {
         for y in 0..dims[1] {
@@ -1002,4 +1012,123 @@ fn free_camera_looks_where_told_and_pick_agrees() {
     assert_eq!(shot("-90", "0")[0]["voxel"], json!([0, 15, 15]));
 
     fails(&ws, &["render", "--camera", "0", "15", "15"], 2, "usage");
+}
+
+/// Save a label array indexed `[x, y, z]` as `.npy`.
+fn write_labels(path: &Path, shape: [usize; 3], label: impl Fn(usize, usize, usize) -> u8) {
+    let [nx, ny, nz] = shape;
+    let data: Vec<u8> = (0..nx * ny * nz)
+        .map(|i| label(i / (ny * nz), i / nz % ny, i % nz))
+        .collect();
+    write_npy_u8(path, shape, &data).unwrap();
+}
+
+#[test]
+fn import_writes_a_whole_file_as_one_revision_or_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    // A 1-thick floor, a core block standing on it, and uneven voxels.
+    let start = |x: usize, y: usize, z: usize| match z {
+        8 => 1,
+        9..=12 if (10..14).contains(&x) && (20..25).contains(&y) => 2,
+        _ => 0u8,
+    };
+    let ws = workspace_at(
+        dir.path(),
+        [40, 36, 34],
+        [0.5, 0.75, 1.25],
+        move |x, y, z| start(x as usize, y as usize, z as usize),
+    );
+    let file = dir.path().join("a.npy");
+    let path = file.to_str().unwrap();
+
+    // Both formats come back unchanged.
+    for name in ["same.npy", "same.nii.gz"] {
+        let out = dir.path().join(name);
+        let out = out.to_str().unwrap();
+        ok(&ws, &["export", out]);
+        fails(&ws, &["import", out], 3, "no_change");
+    }
+
+    // One edit: a hole in the floor, a voxel turned from core to shell, two voxels added.
+    let edited = move |x: usize, y: usize, z: usize| match (x, y, z) {
+        (33, 5, 8) => 0,
+        (10, 20, 9) => 1,
+        (2 | 3, 30, 9) => 1,
+        _ => start(x, y, z),
+    };
+    write_labels(&file, [40, 36, 34], edited);
+    let v = fails(
+        &ws,
+        &["import", path, "--labels", "shell"],
+        3,
+        "other_labels_changed",
+    );
+    assert_eq!(v["error"]["changes"][0]["from"], "core", "{v}");
+    let v = fails(
+        &ws,
+        &["import", path, "--keep-topology"],
+        3,
+        "topology_changed",
+    );
+    assert_eq!(v["error"]["example"], json!([33, 5, 8]));
+    let v = ok(&ws, &["import", path, "--preview"]);
+    assert_eq!(
+        (&v["changed_voxels"], &v["preview"]),
+        (&json!(4), &json!(true))
+    );
+    let v = ok(&ws, &["import", path, "-m", "by hand"]);
+    assert_eq!(
+        (&v["revision"], &v["added"], &v["removed"], &v["relabeled"]),
+        (&json!(1), &json!(2), &json!(1), &json!(1))
+    );
+    let log = ok(&ws, &["log"]);
+    assert_eq!(log["revisions"][1]["message"], "by hand", "{log}");
+    let back = dir.path().join("back.npy");
+    ok(&ws, &["export", back.to_str().unwrap()]);
+    assert_eq!(std::fs::read(&back).unwrap(), std::fs::read(&file).unwrap());
+
+    // A box replaces only that part, and the array must have its shape.
+    let bx = ["--box", "4", "4", "20", "6", "7", "21"];
+    write_labels(&file, [3, 4, 2], |x, _, _| u8::from(x == 2));
+    let v = ok(&ws, &[&["import", path][..], &bx].concat());
+    assert_eq!(
+        (&v["added"], &v["changed_bbox"]["min"]),
+        (&json!(8), &json!([6, 4, 20]))
+    );
+    fails(&ws, &["import", path], 3, "shape_mismatch");
+    write_labels(&file, [3, 4, 2], |_, _, _| 9);
+    let v = fails(
+        &ws,
+        &[&["import", path][..], &bx].concat(),
+        3,
+        "unknown_labels",
+    );
+    assert_eq!(v["error"]["unknown_labels"], json!([9]));
+
+    // Same shape, other place in the world.
+    let geom =
+        VolumeGeometry::from_origin_spacing([40, 36, 34], [0.5, 0.0, 0.0], [0.5, 0.75, 1.25])
+            .unwrap();
+    let moved = dir.path().join("moved.nii.gz");
+    let buf = VoxelBuffer::U8(vec![1; 40 * 36 * 34]);
+    save_volume(
+        &moved,
+        &geom,
+        &buf,
+        &BTreeMap::new(),
+        ExportDtype::Auto,
+        false,
+    )
+    .unwrap();
+    fails(
+        &ws,
+        &["import", moved.to_str().unwrap()],
+        3,
+        "affine_mismatch",
+    );
+    assert_eq!(
+        ok(&ws, &["info"])["revision"],
+        2,
+        "refused files change nothing"
+    );
 }

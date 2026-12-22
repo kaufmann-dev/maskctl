@@ -410,6 +410,28 @@ pub fn hold_topology(
         .collect())
 }
 
+/// Refuse an exact edit as a whole if any of its voxels would alter how things connect.
+pub fn refuse_topology_change(
+    ws: &Workspace,
+    man: &RevisionManifest,
+    old_roi: &RoiVolume,
+    new_roi: &RoiVolume,
+    what: &str,
+) -> Result<()> {
+    let held = hold_topology(ws, man, old_roi, &mut new_roi.clone())?;
+    let Some(example) = held.first() else {
+        return Ok(());
+    };
+    Err(MaskctlError::rejected(
+        "topology_changed",
+        format!(
+            "{} {what} would open or close a hole, split a piece, or join two (e.g. {example:?}); nothing modified",
+            held.len()
+        ),
+        json!({ "held_back": held.len(), "example": example }),
+    ))
+}
+
 /// Turn edited voxels into a new manifest under the edit's topology and thickness rules.
 pub fn settle_edit(
     ws: &Workspace,

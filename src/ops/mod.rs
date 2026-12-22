@@ -5,6 +5,7 @@ pub mod dejump;
 pub mod destep;
 pub mod exec;
 pub mod harness;
+pub mod import;
 pub mod labels;
 pub mod pipeline;
 pub mod resample;

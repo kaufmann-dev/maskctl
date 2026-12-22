@@ -8,6 +8,7 @@ See [AGENTS.md](AGENTS.md) for the complete LLM operating manual, recipes, and `
 
 - **Pure safe Rust (`unsafe_code = "forbid"`), zero GPU/OpenGL/VTK dependencies**: fast native startup (~5 ms), parallel `rayon` 3D volumetric math, and deterministic pure-CPU 2-level brick raycasting + annotated 2D slice filmstrips.
 - **Multi-label native**: reads and writes `.nii`, `.nii.gz` (preserving NIfTI affine and Caret XML `LabelTable`), `.nrrd` (raw/gzip), and `.mha` (raw/zlib), handing off surface mesh extraction to `medsurface labelmap extract`.
+- **Round trip to your own scripts**: `export` any box as a NumPy array and `import` the result as one revision, checked for shape, affine, labels, locks, and claims.
 - **Reference images**: add the grey-value scan a labelmap came from, see it under label outlines, select by intensity, and pass it to scripts.
 - **Path tests**: check whether two places are connected, how wide the way is, where it is narrowest, and whether it is the only one.
 - **Hole-safe edits**: `--keep-topology` keeps smoothing and carving from piercing thin walls or closing small openings.
