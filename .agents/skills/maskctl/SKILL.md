@@ -81,6 +81,15 @@ Never edit blindly. Follow this loop:
      alignment comes from the affines. Purple = no data there, so never read it
      as "dark". Pass `--no-data VALUE` to `image add` if the file pads with a
      fixed value. `--compare REV` shows two revisions side by side.
+   - **Is it open or sealed?**
+     ```sh
+     maskctl path --from 120 80 60 --to 160 80 60 --box 100 60 40 180 100 80 --json
+     ```
+     Runs through background unless `--through LABELS` says otherwise. Returns
+     `connected`, `radius_vox`, `narrowest_voxel`, and saves the way as
+     selection `path.route`. `--connectivity 26` also finds corner-only leaks;
+     `--block SEL` plugs a known opening. With `--box`, check `leaves_box`
+     before calling something sealed: `true` means a detour outside is possible.
    - **Exact 3D pixel → voxel unprojection**: `maskctl pick <meta.json> U V [U V ...] --json`
      returns `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`,
      `face_normal`, and `smooth_normal`.

@@ -2,6 +2,7 @@
 
 pub mod diff;
 pub mod jumps;
+pub mod path;
 pub mod report;
 pub mod symmetry;
 
@@ -64,7 +65,7 @@ fn coords_stats(
     (VoxelBox { min: lo, max: hi }, c, wc)
 }
 
-fn save_scan_selection(
+pub fn save_scan_selection(
     ws: &Workspace,
     branch: &str,
     rev: u64,

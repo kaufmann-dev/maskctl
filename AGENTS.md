@@ -14,6 +14,7 @@ You inspect and edit binary and multi-label 3D volumes (`.nii`, `.nii.gz`, `.nrr
    - `maskctl pick <meta.json> U V [U V ...] --json`: exact ray-cast or slice unprojection → `voxel`, `adjacent_air`, `world_mm`, `label`, `label_name`, `face_normal`, `smooth_normal`.
    - `maskctl profile --axis y --along z --at 307 --range 380 440 --side min --label shell --json`: zero-image exact 1D contour heights and step deltas (`jumps_gt1`, `max_step`).
    - `maskctl image add scan scan.nii.gz --json`, then `maskctl slice --image scan --window LO HI ... --json`: the grey-value source image under label outlines, resampled through both affines. Purple means the image has no data there. Add `--compare REV` for side-by-side panels. If a source image exists, look at it before deciding what is real.
+   - `maskctl path --from X Y Z --to X Y Z [--through LABELS] [--box ...] [--block SEL] --json`: is there a way between two places (background by default), how wide is it, and where is it narrowest? Use it to prove an opening is open or a wall is sealed.
 5. **Select**: `maskctl select NAME --box X0 Y0 Z0 X1 Y1 Z1 --label shell --json` (also `--slab`, `--sphere`, `--world-box`, `--component`, `--contact`, `--surface`, `--thin MAX_MM`, `--facing`, `--image NAME --intensity LO HI`, `--mode add|subtract|intersect`, `--dilate`, `--erode`, `--shared`).
 6. **Tune Visually Without Trial-and-Error (`--sweep` / `--preview`)**:
    - Instead of blind edit → render → undo loops, pass `--sweep param=v1,v2,v3` on `destep`, `dejump`, `smooth`, `sharpen`, `straighten`, or `morph`.

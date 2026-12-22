@@ -160,3 +160,87 @@ fn off_grid_image_is_resampled_and_uncovered_voxels_stay_no_data() {
     ok(&ws, &["image", "rm", "scan"]);
     assert_eq!(ok(&ws, &["image", "list"])["images"], json!([]));
 }
+
+/// 24×12×12 volume: a wall of `shell` at x = 10..=12 with an optional opening.
+fn walled(dir: &Path, hole: impl Fn(u32, u32, u32) -> bool) -> PathBuf {
+    workspace(dir, [24, 12, 12], |x, y, z| {
+        u8::from((10..=12).contains(&x) && !hole(x, y, z))
+    })
+}
+
+const LEFT_TO_RIGHT: [&str; 9] = ["path", "--from", "2", "6", "6", "--to", "20", "6", "6"];
+
+#[test]
+fn path_finds_leaks_and_measures_the_widest_way() {
+    // Sealed.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = walled(dir.path(), |_, _, _| false);
+    let v = ok(&ws, &LEFT_TO_RIGHT);
+    assert_eq!(
+        (&v["connected"], &v["selection"]),
+        (&json!(false), &json!(null))
+    );
+    assert_eq!(v["reachable_voxels"], 10 * 144);
+    assert_eq!(v["leaves_box"], false, "volume edges are not box edges");
+    // Through the wall's own label it is connected.
+    let v = ok(
+        &ws,
+        &[&LEFT_TO_RIGHT[..], &["--through", "bg,shell"]].concat(),
+    );
+    assert_eq!(
+        (&v["connected"], &v["radius_mm"]),
+        (&json!(true), &json!(null))
+    );
+    // Endpoint inside the wall: refused, with a usable suggestion.
+    let e = fails(
+        &ws,
+        &["path", "--from", "11", "6", "6", "--to", "2", "2", "2"],
+        2,
+        "usage",
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("nearest usable voxel")
+    );
+
+    // A 1-voxel leak and a 5×5 opening: the wide one must win, and blocking it leaves the leak.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = walled(dir.path(), |_, y, z| {
+        (y == 1 && z == 1) || ((5..=9).contains(&y) && (5..=9).contains(&z))
+    });
+    let v = ok(&ws, &LEFT_TO_RIGHT);
+    assert_eq!(
+        (&v["radius_vox"], &v["radius_mm"]),
+        (&json!(3.0), &json!(1.5))
+    );
+    assert_eq!(v["narrowest_voxel"][1], 7);
+    let q = ok(&ws, &["query", "path.route"]);
+    assert_eq!(q["count"], v["route_voxels"]);
+    ok(
+        &ws,
+        &["select", "plug", "--box", "11", "4", "4", "11", "10", "10"],
+    );
+    let v = ok(&ws, &[&LEFT_TO_RIGHT[..], &["--block", "plug"]].concat());
+    assert_eq!(v["radius_vox"], 1.0);
+    assert_eq!(v["narrowest_voxel"][1], 1);
+
+    // Openings that only meet at a corner leak with 26 neighbors, not with 6.
+    let dir = tempfile::tempdir().unwrap();
+    let ws = walled(dir.path(), |x, y, z| {
+        z == 6 && y == if x == 10 { 5 } else { 6 }
+    });
+    assert_eq!(ok(&ws, &LEFT_TO_RIGHT)["connected"], false);
+    let v = ok(
+        &ws,
+        &[&LEFT_TO_RIGHT[..], &["--connectivity", "26"]].concat(),
+    );
+    assert_eq!(v["connected"], true);
+    // A search box that cuts the region says so.
+    let boxed = ["--box", "0", "2", "2", "23", "9", "9"];
+    assert_eq!(
+        ok(&ws, &[&LEFT_TO_RIGHT[..], &boxed].concat())["leaves_box"],
+        true
+    );
+}

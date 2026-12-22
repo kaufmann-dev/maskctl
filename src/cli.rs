@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Map, Value, json};
 
+use crate::analyze::path::{Endpoint, PathSpec};
 use crate::api;
 use crate::codecs::ExportDtype;
 use crate::error::{EXIT_OK, MaskctlError, Result};
@@ -98,10 +99,7 @@ pub struct CommonEditArgs {
 
 impl CommonEditArgs {
     fn to_box(&self) -> Result<Option<VoxelBox>> {
-        match &self.r#box {
-            None => Ok(None),
-            Some(v) => Ok(Some(VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]])?)),
-        }
+        parse_box(self.r#box.as_deref())
     }
 
     fn to_options(
@@ -137,6 +135,60 @@ impl CommonEditArgs {
             allow_no_change: false,
         })
     }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct PathArgs {
+    /// Start: voxel X Y Z, or a selection name
+    #[arg(long, num_args = 1..=3, required = true, value_names = ["X|SELECTION", "Y", "Z"])]
+    pub from: Vec<String>,
+    /// End: voxel X Y Z, or a selection name
+    #[arg(long, num_args = 1..=3, required = true, value_names = ["X|SELECTION", "Y", "Z"])]
+    pub to: Vec<String>,
+    /// Labels the way may run through, comma-separated (0 = background)
+    #[arg(long, default_value = "0")]
+    pub through: String,
+    /// Search only this voxel box: X0 Y0 Z0 X1 Y1 Z1 (much faster than the whole volume)
+    #[arg(long, num_args = 6, value_names = ["X0", "Y0", "Z0", "X1", "Y1", "Z1"])]
+    pub r#box: Option<Vec<u32>>,
+    /// Treat this selection as solid, e.g. to plug a known opening
+    #[arg(long, value_name = "SELECTION")]
+    pub block: Option<String>,
+}
+
+impl PathArgs {
+    fn to_spec(&self, ws: &Workspace, connectivity: &str) -> Result<PathSpec> {
+        Ok(PathSpec {
+            from: parse_endpoint(&self.from)?,
+            to: parse_endpoint(&self.to)?,
+            through: ws.resolve_label_list(&self.through)?,
+            bbox: parse_box(self.r#box.as_deref())?,
+            block: self.block.clone(),
+            conn26: connectivity == "26",
+        })
+    }
+}
+
+fn parse_endpoint(v: &[String]) -> Result<Endpoint> {
+    match v {
+        [name] => Ok(Endpoint::Selection(name.clone())),
+        [x, y, z] => {
+            let n = |s: &String| {
+                s.parse::<u32>().map_err(|_| {
+                    MaskctlError::usage(format!("{s:?} is not a voxel index in X Y Z"))
+                })
+            };
+            Ok(Endpoint::Voxel([n(x)?, n(y)?, n(z)?]))
+        }
+        _ => Err(MaskctlError::usage(
+            "--from and --to take X Y Z or one selection name",
+        )),
+    }
+}
+
+fn parse_box(v: Option<&[u32]>) -> Result<Option<VoxelBox>> {
+    v.map(|v| VoxelBox::new([v[0], v[1], v[2]], [v[3], v[4], v[5]]))
+        .transpose()
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -556,6 +608,21 @@ pub enum Commands {
         reference: Option<u64>,
         #[arg(long)]
         out: Option<PathBuf>,
+        #[arg(long)]
+        rev: Option<u64>,
+    },
+
+    /// Test whether two places are connected, how wide the way is, and where it is narrowest
+    ///
+    /// Reports `radius_vox`/`radius_mm` of the widest route: the distance from its narrowest voxel
+    /// to the nearest solid voxel, center to center (a one-voxel-wide opening has radius 1).
+    /// The route is saved as selection `path.route`.
+    Path {
+        #[command(flatten)]
+        route: PathArgs,
+        /// Neighbors a step may take: 6 (faces) or 26 (also edges and corners)
+        #[arg(long, value_parser = ["6", "26"], default_value = "6")]
+        connectivity: String,
         #[arg(long)]
         rev: Option<u64>,
     },
@@ -1551,6 +1618,11 @@ fn dispatch(cli: Cli) -> Result<Value> {
                 rev,
             )
         }
+        Commands::Path {
+            route,
+            connectivity,
+            rev,
+        } => api::path(&ws, &branch, &route.to_spec(&ws, &connectivity)?, rev),
         Commands::Lock {
             max_deviation_mm,
             reference,

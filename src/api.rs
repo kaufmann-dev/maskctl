@@ -10,9 +10,12 @@ use serde_json::{Value, json};
 
 use crate::analyze::diff::diff_revisions;
 use crate::analyze::jumps::{JumpAxis, compute_stairstep_map, scan_jumps, scan_stairsteps};
+use crate::analyze::path::{PathSpec, find_path, path_json};
 use crate::analyze::report::build_qa_report;
 use crate::analyze::symmetry::{estimate_symmetry_plane, scan_asymmetry};
-use crate::analyze::{scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin};
+use crate::analyze::{
+    save_scan_selection, scan_cavities, scan_contacts, scan_islands, scan_spikes, scan_thin,
+};
 use crate::codecs::{ExportDtype, load_label_names_json, load_volume, save_volume};
 use crate::error::{MaskctlError, Result};
 use crate::geometry::VoxelBox;
@@ -1534,6 +1537,24 @@ pub fn scan(
             "unknown scan kind {other:?}: use jumps, stairsteps, islands, cavities, thin, spikes, contacts, symmetry, or asymmetry"
         ))),
     }
+}
+
+/// Name of the selection that holds the last route found by `path`.
+const ROUTE_SELECTION: &str = "path.route";
+
+pub fn path(ws: &Workspace, branch: &str, spec: &PathSpec, rev: Option<u64>) -> Result<Value> {
+    let started = Instant::now();
+    let r = ws.resolve_rev(branch, rev)?;
+    let man = ws.manifest(r)?;
+    let res = find_path(ws, branch, &man, spec)?;
+    if let Some(route) = &res.route {
+        save_scan_selection(ws, branch, r, ROUTE_SELECTION, &route.voxels)?;
+    }
+    let mut out = path_json(&man, &res);
+    out["revision"] = json!(r);
+    out["selection"] = json!(res.route.is_some().then_some(ROUTE_SELECTION));
+    out["seconds"] = json!(started.elapsed().as_secs_f64());
+    Ok(out)
 }
 
 // --------------------------------------------------------------------------- Edit lock & landmarks
